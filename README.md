@@ -22,11 +22,13 @@ PDF files are just structured bytes. Modern browsers already have everything req
 
 ## What Actually Works
 
+- **Images → PDF Converter (JPG / PNG / WebP → PDF):** Drop or select multiple images, reorder pages, rotate individual images 90°, choose page size (`A4 Portrait`, `A4 Landscape`, `US Letter`, or `Fit Page to Image`) and margins, then **Download PDF Directly**, **Open Directly in Editor**, or **Append to an Open PDF** — 100% locally in browser memory.
 - **Same-font text replacement:** Uses `pdfjs-dist` to read each text block's coordinates, PostScript/TrueType font descriptor, and size (`pt`), then maps embedded subset names (like `ABCDEF+Arial-BoldMT`, `TimesNewRomanPS-ItalicMT`, `Georgia`, `CourierNew`, `Inter`, `JetBrainsMono`) to the closest PDF standard family (`Helvetica`, `Times`, `Courier`) plus bold/italic weight. It also samples the rendered page canvas around the bounding box to match the underlying background color and ink color automatically.
 - **Add new text anywhere:** Click anywhere on a page to place single- or multi-line text with family, bold/italic, size, color, and drag-to-reposition.
-- **Two-click logo & image replacement:** Drop in a local PNG or JPEG, drag and corner-resize with aspect-ratio lock, and keep **Cover underlying logo** checked to paint a clean opaque backing right behind your new mark.
+- **Editable, swappable & removable Stamps:** Add crisp vector rubber stamps (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `VOID`, `URGENT`, `VERIFIED`, `FINAL`, `RECEIVED`, `COPY`, or any custom text + optional date/subtitle) or upload a custom PNG/JPG/WebP company seal. Drag to move, resize from corners, live-edit text/style/color/tilt/opacity in the Inspector, swap in one click, cover an old baked-in stamp with solid backing, or remove cleanly (`Delete` / trash icon).
+- **Two-click logo & image replacement:** Drop in a local PNG, JPEG, or WebP, drag and corner-resize with aspect-ratio lock, and keep **Cover underlying logo** checked to paint a clean opaque backing right behind your new mark.
 - **Whiteout & shapes:** Drag to cover outdated dates, prices, borders, or notes with a sampled or custom cover box, bordered rectangle, or horizontal rule.
-- **Signature pad:** Draw freehand with smooth strokes (exported as a transparent PNG overlay) or type a clean italic signature and place it anywhere on your document.
+- **Upgraded Signature studio (Draw, Type, or Upload + Edit/Replace/Remove):** Draw freehand strokes, type an italic signature, or upload a scanned PNG/JPG/WebP signature image. Double-click or use the Inspector anytime to edit text/color/opacity, redraw or swap the signature, cover an underlying signature, or delete it.
 - **Page organizer & PDF merger:** Reorder pages, rotate 90 degrees, delete pages, insert blank pages, or merge another local PDF into your current file.
 - **Undo / Redo & built-in sample PDF:** Full `Ctrl+Z` / `Ctrl+Y` history stack, plus a built-in **Open Sample Invoice & Resume PDF** button generated locally via `pdf-lib` so you can try every tool immediately without searching for a test file.
 - **Community presets (`plugins/`):** Five validated JSON preset packs for invoices, resumes, workshop/event certificates, approval stamps, and PDF packet merges.
@@ -88,12 +90,13 @@ localpdf/
 ├── src/
 │   ├── lib/
 │   │   ├── fontMatcher.ts    # Subset-prefix stripping, font family/weight mapping, canvas color sampling
+│   │   ├── imageToPdf.ts     # Client-side multi-image (JPG/PNG/WebP) -> PDF engine with rotation & page sizing
 │   │   ├── pdfInspector.ts   # Offline pdfjs-dist worker setup, HiDPI rendering, baseline text merging
-│   │   ├── pdfEditor.ts      # Non-destructive pdf-lib export engine (text, logos, whiteout, signatures, merge)
+│   │   ├── pdfEditor.ts      # Non-destructive pdf-lib export engine (text, logos, stamps, whiteout, signatures, merge)
 │   │   ├── samplePdf.ts      # Built-in 2-page sample PDF + pure-TS PNG encoder
 │   │   ├── presets.ts        # Bundled plugin loader & font alias collector
 │   │   └── types.ts          # Shared TypeScript domain models
-│   ├── components/           # Toolbar, PageSidebar, PdfWorkspace, InspectorPanel, SignatureModal
+│   ├── components/           # Toolbar, PageSidebar, PdfWorkspace, InspectorPanel, ImageToPdfModal, StampModal, SignatureModal
 │   └── styles/app.css        # Light & dark design tokens
 ├── plugins/                  # JSON Schema + 5 bundled typography/template/workflow presets
 ├── scripts/

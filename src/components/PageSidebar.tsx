@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   FilePlus2,
+  Images,
   PlusSquare,
   RotateCw,
   Trash2
@@ -65,6 +66,7 @@ interface PageSidebarProps {
   onDeletePage: (pageId: string) => void;
   onInsertBlankPage: () => void;
   onMergePdfClick: () => void;
+  onOpenImageToPdf: () => void;
 }
 
 export function PageSidebar({
@@ -77,7 +79,8 @@ export function PageSidebar({
   onRotatePage,
   onDeletePage,
   onInsertBlankPage,
-  onMergePdfClick
+  onMergePdfClick,
+  onOpenImageToPdf
 }: PageSidebarProps) {
   const editCounts = new Map<string, number>();
   for (const e of edits) {
@@ -173,6 +176,10 @@ export function PageSidebar({
       </div>
 
       <div className="sidebar-footer">
+        <button type="button" className="btn" onClick={onOpenImageToPdf} style={{ width: '100%' }}>
+          <Images size={13} />
+          <span>Images → PDF</span>
+        </button>
         <button type="button" className="btn" onClick={onMergePdfClick} style={{ width: '100%' }}>
           <FilePlus2 size={13} />
           <span>Merge Local PDF</span>

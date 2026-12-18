@@ -4,10 +4,12 @@ import {
   FilePlus2,
   FolderOpen,
   ImagePlus,
+  Images,
   Moon,
   MousePointer2,
   PenTool,
   Redo2,
+  Stamp,
   Sun,
   Type,
   TypeOutline,
@@ -29,9 +31,11 @@ interface ToolbarProps {
   zoom: number;
   onZoomChange: (zoom: number) => void;
   onOpenPdfClick: () => void;
+  onOpenImageToPdf: () => void;
   onMergePdfClick: () => void;
   onOpenSample: () => void;
   onInsertImageClick: () => void;
+  onOpenStamp: () => void;
   onOpenSignature: () => void;
   onDownloadPdf: () => void;
   isExporting: boolean;
@@ -51,9 +55,11 @@ export function Toolbar({
   zoom,
   onZoomChange,
   onOpenPdfClick,
+  onOpenImageToPdf,
   onMergePdfClick,
   onOpenSample,
   onInsertImageClick,
+  onOpenStamp,
   onOpenSignature,
   onDownloadPdf,
   isExporting,
@@ -75,6 +81,16 @@ export function Toolbar({
         <button type="button" className="btn" onClick={onOpenPdfClick} title="Open local PDF">
           <FolderOpen size={14} />
           <span>Open</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn"
+          onClick={onOpenImageToPdf}
+          title="Convert JPG, PNG, or WebP images into a PDF locally"
+        >
+          <Images size={14} />
+          <span>Images → PDF</span>
         </button>
 
         {hasDocument ? (
@@ -136,7 +152,7 @@ export function Toolbar({
               title="Insert or replace logo/image (I)"
             >
               <ImagePlus size={13} />
-              <span>Logo / Image</span>
+              <span>Image</span>
             </button>
             <button
               type="button"
@@ -149,9 +165,18 @@ export function Toolbar({
             </button>
             <button
               type="button"
+              className={`segmented-btn ${tool === 'stamp' ? 'active' : ''}`}
+              onClick={onOpenStamp}
+              title="Add, edit, or replace stamps (M)"
+            >
+              <Stamp size={13} />
+              <span>Stamp</span>
+            </button>
+            <button
+              type="button"
               className={`segmented-btn ${tool === 'signature' ? 'active' : ''}`}
               onClick={onOpenSignature}
-              title="Draw or type a signature (S)"
+              title="Draw, type, or upload a signature (S)"
             >
               <PenTool size={13} />
               <span>Sign</span>
@@ -208,10 +233,11 @@ export function Toolbar({
       <div className="toolbar-group">
         <div
           className="privacy-pill"
-          title="All rendering and PDF writing run strictly inside your browser tab."
+          title="All rendering and PDF writing run strictly inside your browser tab — 0 bytes uploaded."
         >
           <span className="privacy-dot" aria-hidden="true" />
-          <span>Local Browser Engine · 0 bytes uploaded</span>
+          <span className="privacy-full">Local Browser Engine · 0 bytes uploaded</span>
+          <span className="privacy-short">100% Local</span>
         </div>
 
         <button

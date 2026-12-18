@@ -363,14 +363,179 @@ export async function applyEditsAndExport(
           height: edit.pdfHeight,
           opacity: edit.opacity
         });
+      } else if (edit.kind === 'stamp') {
+        if (edit.coverUnderlying) {
+          page.drawRectangle({
+            x: edit.pdfX - 1,
+            y: edit.pdfY - 1,
+            width: edit.pdfWidth + 2,
+            height: edit.pdfHeight + 2,
+            color: toPdfRgb(edit.coverColorHex || '#ffffff'),
+            borderWidth: 0
+          });
+        }
+
+        const cx = edit.pdfX + edit.pdfWidth / 2;
+        const cy = edit.pdfY + edit.pdfHeight / 2;
+        const pdfAngleDeg = -(edit.rotationDeg || 0);
+        const rad = (pdfAngleDeg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const rotPoint = (lx: number, ly: number) => ({
+          x: cx + lx * cos - ly * sin,
+          y: cy + lx * sin + ly * cos
+        });
+        const opacity = Math.max(0.1, Math.min(1, edit.opacity ?? 0.9));
+
+        if (edit.mode === 'image' && edit.bytes && edit.bytes.length > 0) {
+          const fmt = detectImageFormat(edit.bytes, edit.mimeType ?? 'image/png');
+          const embeddedStamp =
+            fmt === 'png'
+              ? await outDoc.embedPng(edit.bytes)
+              : await outDoc.embedJpg(edit.bytes);
+          const origin = rotPoint(-edit.pdfWidth / 2, -edit.pdfHeight / 2);
+          page.drawImage(embeddedStamp, {
+            x: origin.x,
+            y: origin.y,
+            width: edit.pdfWidth,
+            height: edit.pdfHeight,
+            rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+            opacity
+          });
+        } else {
+          const ink = toPdfRgb(edit.colorHex || '#b91c1c');
+          const white = rgb(1, 1, 1);
+          const w = Math.max(36, edit.pdfWidth);
+          const h = Math.max(20, edit.pdfHeight);
+          const outerOrigin = rotPoint(-w / 2, -h / 2);
+
+          if (edit.style === 'filled') {
+            page.drawRectangle({
+              x: outerOrigin.x,
+              y: outerOrigin.y,
+              width: w,
+              height: h,
+              color: ink,
+              borderColor: ink,
+              borderWidth: 1.5,
+              rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+              opacity
+            });
+          } else {
+            page.drawRectangle({
+              x: outerOrigin.x,
+              y: outerOrigin.y,
+              width: w,
+              height: h,
+              borderColor: ink,
+              borderWidth: edit.style === 'double' ? 2.2 : 2.6,
+              rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+              borderOpacity: opacity
+            });
+
+            if (edit.style === 'double' && w > 18 && h > 14) {
+              const inset = 4;
+              const innerOrigin = rotPoint(-(w - inset * 2) / 2, -(h - inset * 2) / 2);
+              page.drawRectangle({
+                x: innerOrigin.x,
+                y: innerOrigin.y,
+                width: w - inset * 2,
+                height: h - inset * 2,
+                borderColor: ink,
+                borderWidth: 1,
+                rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+                borderOpacity: opacity
+              });
+            } else if (edit.style === 'rounded' && w > 24 && h > 18) {
+              const ruleHalfW = Math.max(8, w / 2 - 10);
+              const ruleY = h / 2 - 6;
+              page.drawLine({
+                start: rotPoint(-ruleHalfW, ruleY),
+                end: rotPoint(ruleHalfW, ruleY),
+                thickness: 0.9,
+                color: ink,
+                opacity
+              });
+              page.drawLine({
+                start: rotPoint(-ruleHalfW, -ruleY),
+                end: rotPoint(ruleHalfW, -ruleY),
+                thickness: 0.9,
+                color: ink,
+                opacity
+              });
+            }
+          }
+
+          const boldFont = await getFont('helvetica', true, false);
+          const regFont = await getFont('helvetica', false, false);
+          const safeMain = sanitizeForWinAnsi((edit.text || 'STAMP').trim().toUpperCase());
+          const safeSub = edit.subtitle ? sanitizeForWinAnsi(edit.subtitle.trim()) : '';
+          const hasSub = safeSub.length > 0;
+          const maxTextW = Math.max(20, w - 20);
+
+          if (safeMain.length > 0) {
+            const unitW = Math.max(0.5, boldFont.widthOfTextAtSize(safeMain, 1));
+            const mainSize = Math.max(
+              7,
+              Math.min(40, h * (hasSub ? 0.34 : 0.46), maxTextW / unitW)
+            );
+            const mainW = boldFont.widthOfTextAtSize(safeMain, mainSize);
+            const mainLocalY = hasSub ? h * 0.04 : -mainSize * 0.34;
+            const mainOrigin = rotPoint(-mainW / 2, mainLocalY);
+            page.drawText(safeMain, {
+              x: mainOrigin.x,
+              y: mainOrigin.y,
+              size: mainSize,
+              font: boldFont,
+              color: edit.style === 'filled' ? white : ink,
+              rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+              opacity
+            });
+
+            if (hasSub) {
+              const subUnitW = Math.max(0.5, regFont.widthOfTextAtSize(safeSub, 1));
+              const subSize = Math.max(6, Math.min(12, mainSize * 0.48, maxTextW / subUnitW));
+              const subW = regFont.widthOfTextAtSize(safeSub, subSize);
+              const subLocalY = -h * 0.27;
+              const subOrigin = rotPoint(-subW / 2, subLocalY);
+              page.drawText(safeSub, {
+                x: subOrigin.x,
+                y: subOrigin.y,
+                size: subSize,
+                font: regFont,
+                color: edit.style === 'filled' ? white : ink,
+                rotate: pdfAngleDeg !== 0 ? degrees(pdfAngleDeg) : undefined,
+                opacity: Math.min(1, opacity * 0.92)
+              });
+            }
+          }
+        }
       } else if (edit.kind === 'signature') {
-        if (edit.mode === 'drawn' && edit.pngBytes && edit.pngBytes.length > 0) {
-          const embeddedSig = await outDoc.embedPng(edit.pngBytes);
+        if (edit.coverUnderlying) {
+          page.drawRectangle({
+            x: edit.pdfX - 1,
+            y: edit.pdfY - 1,
+            width: edit.pdfWidth + 2,
+            height: edit.pdfHeight + 2,
+            color: toPdfRgb(edit.coverColorHex || '#ffffff'),
+            borderWidth: 0
+          });
+        }
+
+        const sigOpacity = Math.max(0.1, Math.min(1, edit.opacity ?? 1));
+
+        if ((edit.mode === 'drawn' || edit.mode === 'image') && edit.pngBytes && edit.pngBytes.length > 0) {
+          const fmt = detectImageFormat(edit.pngBytes, edit.mimeType ?? 'image/png');
+          const embeddedSig =
+            fmt === 'png'
+              ? await outDoc.embedPng(edit.pngBytes)
+              : await outDoc.embedJpg(edit.pngBytes);
           page.drawImage(embeddedSig, {
             x: edit.pdfX,
             y: edit.pdfY,
             width: edit.pdfWidth,
-            height: edit.pdfHeight
+            height: edit.pdfHeight,
+            opacity: sigOpacity
           });
         } else if (edit.typedText) {
           const font = await getFont(edit.fontFamily, false, true);
@@ -380,7 +545,8 @@ export async function applyEditsAndExport(
             y: edit.pdfY + edit.pdfHeight * 0.34,
             size: edit.fontSizePt,
             font,
-            color: toPdfRgb(edit.inkHex)
+            color: toPdfRgb(edit.inkHex),
+            opacity: sigOpacity
           });
         }
 
@@ -389,7 +555,8 @@ export async function applyEditsAndExport(
             start: { x: edit.pdfX, y: edit.pdfY + 6 },
             end: { x: edit.pdfX + edit.pdfWidth, y: edit.pdfY + 6 },
             thickness: 0.75,
-            color: toPdfRgb('#71717a')
+            color: toPdfRgb('#71717a'),
+            opacity: sigOpacity
           });
         }
       }

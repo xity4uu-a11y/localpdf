@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": false,
   "type": "module",
-  "description": "Browser-only PDF editor with automatic font matching, text editing, logo swapping, signatures, and page merging — no uploads and no download paywall.",
+  "description": "Browser-only PDF editor & Image-to-PDF converter with automatic font matching, text editing, editable stamps & signatures, logo swapping, and page merging — no uploads and no download paywall.",
   "license": "MIT",
   "author": "xity4uu-a11y",
   "repository": {

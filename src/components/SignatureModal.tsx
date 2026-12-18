@@ -1,37 +1,87 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
-import type { StandardFontFamily } from '../lib/types';
+import { Upload, X } from 'lucide-react';
+import { normalizeBrowserImageFile } from '../lib/imageToPdf';
+import type { SignatureEdit, StandardFontFamily } from '../lib/types';
 
 export interface SignatureResult {
-  mode: 'drawn' | 'typed';
+  mode: 'drawn' | 'typed' | 'image';
   pngBytes?: Uint8Array;
+  mimeType?: 'image/png' | 'image/jpeg';
+  imageName?: string;
   previewDataUrl?: string;
   typedText?: string;
   fontFamily: StandardFontFamily;
   inkHex: string;
   showBaseline: boolean;
+  coverUnderlying: boolean;
+  coverColorHex: string;
 }
 
 interface SignatureModalProps {
   isOpen: boolean;
+  initialEdit?: SignatureEdit | null;
   onClose: () => void;
   onApply: (sig: SignatureResult) => void;
 }
 
 const INK_SWATCHES = ['#18181b', '#1e3a8a', '#0f4c5c', '#374151'];
 
-export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps) {
-  const [mode, setMode] = useState<'drawn' | 'typed'>('drawn');
+export function SignatureModal({ isOpen, initialEdit, onClose, onApply }: SignatureModalProps) {
+  const [mode, setMode] = useState<'drawn' | 'typed' | 'image'>('drawn');
   const [inkHex, setInkHex] = useState('#18181b');
   const [strokeWidth, setStrokeWidth] = useState(2.4);
   const [typedText, setTypedText] = useState('Jordan Ellis');
   const [fontFamily, setFontFamily] = useState<StandardFontFamily>('times');
   const [showBaseline, setShowBaseline] = useState(false);
+  const [coverUnderlying, setCoverUnderlying] = useState(false);
+  const [coverColorHex, setCoverColorHex] = useState('#ffffff');
   const [hasStrokes, setHasStrokes] = useState(false);
 
+  const [uploadedName, setUploadedName] = useState<string | undefined>(undefined);
+  const [uploadedBytes, setUploadedBytes] = useState<Uint8Array | undefined>(undefined);
+  const [uploadedMime, setUploadedMime] = useState<'image/png' | 'image/jpeg'>('image/png');
+  const [uploadedPreview, setUploadedPreview] = useState<string | undefined>(undefined);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const drawingRef = useRef(false);
   const lastPtRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setUploadError(null);
+    if (initialEdit) {
+      setMode(initialEdit.mode);
+      setInkHex(initialEdit.inkHex || '#18181b');
+      setTypedText(initialEdit.typedText || 'Jordan Ellis');
+      setFontFamily(initialEdit.fontFamily || 'times');
+      setShowBaseline(Boolean(initialEdit.showBaseline));
+      setCoverUnderlying(Boolean(initialEdit.coverUnderlying));
+      setCoverColorHex(initialEdit.coverColorHex || '#ffffff');
+      if (initialEdit.mode === 'image') {
+        setUploadedName(initialEdit.imageName);
+        setUploadedBytes(initialEdit.pngBytes);
+        setUploadedMime(initialEdit.mimeType ?? 'image/png');
+        setUploadedPreview(initialEdit.previewDataUrl);
+      } else {
+        setUploadedName(undefined);
+        setUploadedBytes(undefined);
+        setUploadedPreview(undefined);
+      }
+    } else {
+      setMode('drawn');
+      setInkHex('#18181b');
+      setTypedText('Jordan Ellis');
+      setFontFamily('times');
+      setShowBaseline(false);
+      setCoverUnderlying(false);
+      setCoverColorHex('#ffffff');
+      setUploadedName(undefined);
+      setUploadedBytes(undefined);
+      setUploadedPreview(undefined);
+    }
+  }, [isOpen, initialEdit]);
 
   useEffect(() => {
     if (!isOpen || mode !== 'drawn') return;
@@ -103,6 +153,19 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
     setHasStrokes(false);
   }
 
+  async function handleSignatureImageSelected(file: File) {
+    setUploadError(null);
+    try {
+      const normalized = await normalizeBrowserImageFile(file);
+      setUploadedName(file.name);
+      setUploadedBytes(normalized.bytes);
+      setUploadedMime(normalized.mimeType);
+      setUploadedPreview(normalized.previewDataUrl);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not read signature image.');
+    }
+  }
+
   async function handleConfirm() {
     if (mode === 'drawn') {
       const canvas = canvasRef.current;
@@ -116,10 +179,31 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
       onApply({
         mode: 'drawn',
         pngBytes: buf,
+        mimeType: 'image/png',
         previewDataUrl: dataUrl,
         fontFamily,
         inkHex,
-        showBaseline
+        showBaseline,
+        coverUnderlying,
+        coverColorHex
+      });
+      onClose();
+      return;
+    }
+
+    if (mode === 'image') {
+      if (!uploadedBytes || !uploadedPreview) return;
+      onApply({
+        mode: 'image',
+        pngBytes: uploadedBytes,
+        mimeType: uploadedMime,
+        imageName: uploadedName,
+        previewDataUrl: uploadedPreview,
+        fontFamily,
+        inkHex,
+        showBaseline,
+        coverUnderlying,
+        coverColorHex
       });
       onClose();
       return;
@@ -131,16 +215,32 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
       typedText: typedText.trim(),
       fontFamily,
       inkHex,
-      showBaseline
+      showBaseline,
+      coverUnderlying,
+      coverColorHex
     });
     onClose();
   }
 
+  const canConfirm =
+    mode === 'drawn'
+      ? hasStrokes
+      : mode === 'image'
+        ? Boolean(uploadedBytes && uploadedPreview)
+        : typedText.trim().length > 0;
+
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Insert signature">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={initialEdit ? 'Edit or replace signature' : 'Insert signature'}
+    >
       <div className="modal-card">
         <div className="modal-header">
-          <h2 className="modal-title">Add Signature</h2>
+          <h2 className="modal-title">
+            {initialEdit ? 'Edit / Replace Signature' : 'Add Signature'}
+          </h2>
           <button
             type="button"
             className="btn btn-ghost btn-icon"
@@ -166,6 +266,13 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
               onClick={() => setMode('typed')}
             >
               Type Signature
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${mode === 'image' ? 'active' : ''}`}
+              onClick={() => setMode('image')}
+            >
+              Upload Image
             </button>
           </div>
 
@@ -214,6 +321,36 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
                   Clear
                 </button>
               </div>
+            </>
+          ) : mode === 'image' ? (
+            <>
+              <div className="typed-sig-preview" style={{ height: 132 }}>
+                {uploadedPreview ? (
+                  <img
+                    src={uploadedPreview}
+                    alt={uploadedName || 'Uploaded signature'}
+                    style={{ maxWidth: '90%', maxHeight: 108, objectFit: 'contain' }}
+                  />
+                ) : (
+                  <span style={{ fontSize: 12, fontStyle: 'normal', color: 'var(--text-muted)' }}>
+                    Upload a PNG, JPG, or WebP scan of your signature
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span className="detected-badge" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {uploadedName || 'No image selected'}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={13} />
+                  <span>{uploadedPreview ? 'Swap Image' : 'Upload Signature'}</span>
+                </button>
+              </div>
+              {uploadError && <div className="modal-error-banner">{uploadError}</div>}
             </>
           ) : (
             <>
@@ -294,6 +431,15 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
             />
             <span>Include subtle signature baseline rule</span>
           </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={coverUnderlying}
+              onChange={(e) => setCoverUnderlying(e.target.checked)}
+            />
+            <span>Cover old signature underneath with opaque backing</span>
+          </label>
         </div>
 
         <div className="modal-footer">
@@ -304,11 +450,23 @@ export function SignatureModal({ isOpen, onClose, onApply }: SignatureModalProps
             type="button"
             className="btn btn-primary"
             onClick={handleConfirm}
-            disabled={mode === 'drawn' ? !hasStrokes : !typedText.trim()}
+            disabled={!canConfirm}
           >
-            Place Signature
+            {initialEdit ? 'Update Signature' : 'Place Signature'}
           </button>
         </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+          style={{ display: 'none' }}
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) await handleSignatureImageSelected(file);
+          }}
+        />
       </div>
     </div>
   );

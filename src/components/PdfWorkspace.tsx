@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, FolderOpen } from 'lucide-react';
+import { FileText, FolderOpen, Images } from 'lucide-react';
 import { getCssFontStyle } from '../lib/fontMatcher';
 import {
   computeReplacePatchRect,
@@ -37,8 +37,12 @@ interface PdfWorkspaceProps {
   onCanvasAddText: (pdfX: number, pdfY: number) => void;
   onCanvasAddWhiteout: (pdfX: number, pdfY: number, pdfWidth: number, pdfHeight: number) => void;
   onOpenPdfClick: () => void;
+  onOpenImageToPdf: () => void;
   onOpenSample: () => void;
   onDropPdfFile: (file: File) => void;
+  onDropImageFiles: (files: File[]) => void;
+  onEditStamp: (editId: string) => void;
+  onEditSignature: (editId: string) => void;
 }
 
 type DragState =
@@ -90,8 +94,12 @@ export function PdfWorkspace({
   onCanvasAddText,
   onCanvasAddWhiteout,
   onOpenPdfClick,
+  onOpenImageToPdf,
   onOpenSample,
-  onDropPdfFile
+  onDropPdfFile,
+  onDropImageFiles,
+  onEditStamp,
+  onEditSignature
 }: PdfWorkspaceProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -253,7 +261,12 @@ export function PdfWorkspace({
         onUpdateEdit(
           dragState.editId,
           (edit) => {
-            if (edit.kind === 'image' || edit.kind === 'shape' || edit.kind === 'signature') {
+            if (
+              edit.kind === 'image' ||
+              edit.kind === 'shape' ||
+              edit.kind === 'stamp' ||
+              edit.kind === 'signature'
+            ) {
               return {
                 ...edit,
                 pdfX: Number(nextX.toFixed(2)),
@@ -322,8 +335,16 @@ export function PdfWorkspace({
         onDrop={(e) => {
           e.preventDefault();
           setIsDraggingFile(false);
-          const file = e.dataTransfer.files?.[0];
-          if (file) onDropPdfFile(file);
+          const dropped = Array.from(e.dataTransfer.files ?? []);
+          if (dropped.length === 0) return;
+          const imageFiles = dropped.filter(
+            (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)
+          );
+          if (imageFiles.length > 0 && !dropped[0].name.toLowerCase().endsWith('.pdf')) {
+            onDropImageFiles(imageFiles);
+            return;
+          }
+          onDropPdfFile(dropped[0]);
         }}
       >
         <div className="empty-state">
@@ -331,19 +352,23 @@ export function PdfWorkspace({
             <div className="dropzone-icon" aria-hidden="true">
               <FileText size={22} />
             </div>
-            <h1 className="dropzone-title">Drop a PDF to edit right in your browser</h1>
+            <h1 className="dropzone-title">Drop a PDF or Images to edit in your browser</h1>
             <p className="dropzone-subtitle">
-              Click existing text to replace it with automatic font and size matching, swap header
-              logos, draw signatures, or merge pages. Export cleanly with zero watermarks and zero
-              account prompts.
+              Edit existing PDF text with matched fonts, convert JPG/PNG/WebP images to PDF, add or
+              replace stamps &amp; signatures, swap logos, or merge pages. 100% free with zero
+              watermarks and zero uploads.
             </p>
             <div className="dropzone-actions">
               <button type="button" className="btn btn-primary" onClick={onOpenPdfClick}>
                 <FolderOpen size={14} />
                 <span>Choose PDF File</span>
               </button>
+              <button type="button" className="btn" onClick={onOpenImageToPdf}>
+                <Images size={14} />
+                <span>Images → PDF (JPG/PNG)</span>
+              </button>
               <button type="button" className="btn" onClick={onOpenSample}>
-                <span>Open Sample Invoice &amp; Resume PDF</span>
+                <span>Open Sample PDF</span>
               </button>
             </div>
             <p className="dropzone-footnote">
@@ -423,7 +448,7 @@ export function PdfWorkspace({
 
   function startResize(
     e: React.PointerEvent,
-    edit: Extract<DocumentEdit, { kind: 'image' | 'shape' | 'signature' }>,
+    edit: Extract<DocumentEdit, { kind: 'image' | 'shape' | 'stamp' | 'signature' }>,
     corner: 'nw' | 'ne' | 'sw' | 'se'
   ) {
     e.stopPropagation();
@@ -760,6 +785,133 @@ export function PdfWorkspace({
                 );
               }
 
+              if (edit.kind === 'stamp') {
+                const vp = pdfRectToViewportRect(
+                  { x: edit.pdfX, y: edit.pdfY, width: edit.pdfWidth, height: edit.pdfHeight },
+                  pageDims.pageHeightPt,
+                  zoom
+                );
+                const hasSub = Boolean(edit.subtitle?.trim());
+                const approxCharFactor = Math.max(4, (edit.text || 'STAMP').trim().length);
+                const mainFontPx = Math.max(
+                  8,
+                  Math.min(
+                    vp.height * (hasSub ? 0.34 : 0.45),
+                    ((vp.width - 18 * zoom) / approxCharFactor) * 1.48
+                  )
+                );
+                const subFontPx = Math.max(7, Math.min(13 * zoom, mainFontPx * 0.48));
+
+                return (
+                  <div
+                    key={edit.id}
+                    className={`edit-overlay ${isSelected ? 'selected' : ''}`}
+                    style={{
+                      left: vp.x,
+                      top: vp.y,
+                      width: vp.width,
+                      height: vp.height,
+                      background: edit.coverUnderlying ? edit.coverColorHex || '#ffffff' : 'transparent'
+                    }}
+                    title="Drag to move, drag corners to resize, or double-click to edit / replace stamp"
+                    onPointerDown={(e) => startMove(e, edit)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onSelectEdit(edit.id);
+                      onEditStamp(edit.id);
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectEdit(edit.id);
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        transform: `rotate(${edit.rotationDeg || 0}deg)`,
+                        opacity: edit.opacity ?? 0.9,
+                        pointerEvents: 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
+                      {edit.mode === 'image' && edit.previewDataUrl ? (
+                        <img
+                          src={edit.previewDataUrl}
+                          alt={edit.imageName || 'Stamp'}
+                          draggable={false}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'contain',
+                            display: 'block'
+                          }}
+                        />
+                      ) : (
+                        <div
+                          className={`stamp-canvas-box stamp-style-${edit.style}`}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            color: edit.style === 'filled' ? '#ffffff' : edit.colorHex,
+                            borderColor: edit.colorHex,
+                            borderWidth: Math.max(1.5, (edit.style === 'double' ? 2.2 : 2.6) * zoom),
+                            background: edit.style === 'filled' ? edit.colorHex : 'transparent'
+                          }}
+                        >
+                          {edit.style === 'double' && (
+                            <div
+                              className="stamp-double-inner"
+                              style={{
+                                inset: Math.max(2, 3.5 * zoom),
+                                borderColor: edit.colorHex,
+                                borderWidth: Math.max(1, 1 * zoom)
+                              }}
+                            />
+                          )}
+                          {edit.style === 'rounded' && (
+                            <div
+                              className="stamp-seal-rule top"
+                              style={{ background: edit.colorHex, top: Math.max(3, 5 * zoom) }}
+                            />
+                          )}
+                          <span
+                            className="stamp-canvas-main"
+                            style={{ fontSize: mainFontPx, lineHeight: 1.05 }}
+                          >
+                            {(edit.text || 'STAMP').toUpperCase()}
+                          </span>
+                          {hasSub && (
+                            <span
+                              className="stamp-canvas-sub"
+                              style={{ fontSize: subFontPx, lineHeight: 1.1 }}
+                            >
+                              {edit.subtitle}
+                            </span>
+                          )}
+                          {edit.style === 'rounded' && (
+                            <div
+                              className="stamp-seal-rule bottom"
+                              style={{ background: edit.colorHex, bottom: Math.max(3, 5 * zoom) }}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {isSelected && (
+                      <>
+                        <span className="resize-handle nw" onPointerDown={(e) => startResize(e, edit, 'nw')} />
+                        <span className="resize-handle ne" onPointerDown={(e) => startResize(e, edit, 'ne')} />
+                        <span className="resize-handle sw" onPointerDown={(e) => startResize(e, edit, 'sw')} />
+                        <span className="resize-handle se" onPointerDown={(e) => startResize(e, edit, 'se')} />
+                      </>
+                    )}
+                  </div>
+                );
+              }
+
               // Signature edit
               const vp = pdfRectToViewportRect(
                 { x: edit.pdfX, y: edit.pdfY, width: edit.pdfWidth, height: edit.pdfHeight },
@@ -779,20 +931,33 @@ export function PdfWorkspace({
                     height: vp.height,
                     display: 'flex',
                     alignItems: 'center',
+                    background: edit.coverUnderlying ? edit.coverColorHex || '#ffffff' : 'transparent',
                     borderBottom: edit.showBaseline ? '1px solid #71717a' : 'none'
                   }}
+                  title="Drag to move, resize corners, or double-click to edit / replace signature"
                   onPointerDown={(e) => startMove(e, edit)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onSelectEdit(edit.id);
+                    onEditSignature(edit.id);
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectEdit(edit.id);
                   }}
                 >
-                  {edit.mode === 'drawn' && edit.previewDataUrl ? (
+                  {(edit.mode === 'drawn' || edit.mode === 'image') && edit.previewDataUrl ? (
                     <img
                       src={edit.previewDataUrl}
-                      alt="Signature"
+                      alt={edit.imageName || 'Signature'}
                       draggable={false}
-                      style={{ width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                        opacity: edit.opacity ?? 1,
+                        pointerEvents: 'none'
+                      }}
                     />
                   ) : (
                     <span
@@ -801,6 +966,7 @@ export function PdfWorkspace({
                         fontStyle: 'italic',
                         fontSize: edit.fontSizePt * zoom,
                         color: edit.inkHex,
+                        opacity: edit.opacity ?? 1,
                         paddingLeft: 4 * zoom,
                         whiteSpace: 'nowrap'
                       }}
@@ -832,7 +998,7 @@ export function PdfWorkspace({
         </span>
         <span className="statusbar-mono">
           {Math.round(pageDims.pageWidthPt)} x {Math.round(pageDims.pageHeightPt)} pt · Double-click
-          any text edit for inline typing
+          text, stamps, or signatures to edit
         </span>
       </footer>
     </main>

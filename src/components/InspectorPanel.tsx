@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { Bold, Italic, Trash2, Upload } from 'lucide-react';
+import { Bold, Italic, PenTool, RefreshCw, Stamp, Trash2, Upload } from 'lucide-react';
 import { BUNDLED_PLUGINS } from '../lib/presets';
+import { STAMP_PRESETS } from './StampModal';
 import type {
   DocumentEdit,
   PluginManifest,
   PluginPresetAction,
+  StampStyle,
   StandardFontFamily
 } from '../lib/types';
 
@@ -17,6 +19,8 @@ interface InspectorPanelProps {
   onDeleteEdit: (editId: string) => void;
   onReplaceImageFile: (editId: string) => void;
   onSwapWithDemoLogo: (editId: string) => void;
+  onEditStamp: (editId: string) => void;
+  onEditSignature: (editId: string) => void;
   onApplyPluginDefaults: (plugin: PluginManifest) => void;
   onTriggerPresetAction: (plugin: PluginManifest, action: PluginPresetAction) => void;
 }
@@ -39,9 +43,19 @@ function summarizeEdit(edit: DocumentEdit): { label: string; kindTag: string } {
               : 'Rectangle',
         kindTag: 'BOX'
       };
+    case 'stamp':
+      return {
+        label: edit.mode === 'image' ? edit.imageName || 'Image Stamp' : edit.text || 'Stamp',
+        kindTag: 'STAMP'
+      };
     case 'signature':
       return {
-        label: edit.mode === 'drawn' ? 'Drawn Signature' : edit.typedText || 'Signature',
+        label:
+          edit.mode === 'drawn'
+            ? 'Drawn Signature'
+            : edit.mode === 'image'
+              ? edit.imageName || 'Image Signature'
+              : edit.typedText || 'Signature',
         kindTag: 'SIGN'
       };
   }
@@ -56,6 +70,8 @@ export function InspectorPanel({
   onDeleteEdit,
   onReplaceImageFile,
   onSwapWithDemoLogo,
+  onEditStamp,
+  onEditSignature,
   onApplyPluginDefaults,
   onTriggerPresetAction
 }: InspectorPanelProps) {
@@ -106,7 +122,9 @@ export function InspectorPanel({
                         ? 'Logo / Image'
                         : selectedEdit.kind === 'shape'
                           ? 'Whiteout / Shape'
-                          : 'Signature'}
+                          : selectedEdit.kind === 'stamp'
+                            ? 'Stamp'
+                            : 'Signature'}
                 </p>
                 <button
                   type="button"
@@ -593,25 +611,401 @@ export function InspectorPanel({
                 </>
               )}
 
-              {selectedEdit.kind === 'signature' && (
+              {selectedEdit.kind === 'stamp' && (
                 <>
-                  {selectedEdit.mode === 'typed' && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ width: '100%' }}
+                    onClick={() => onEditStamp(selectedEdit.id)}
+                  >
+                    <Stamp size={13} />
+                    <span>Edit / Swap Stamp</span>
+                  </button>
+
+                  {selectedEdit.mode === 'preset' && (
+                    <>
+                      <div className="field-group">
+                        <span className="field-label">Quick Swap Preset</span>
+                        <div className="inspector-chip-wrap">
+                          {STAMP_PRESETS.slice(0, 6).map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              className="preset-action-btn"
+                              style={{ color: preset.colorHex, fontWeight: 600, fontSize: 10.5 }}
+                              onClick={() =>
+                                onUpdateEdit(selectedEdit.id, (prev) =>
+                                  prev.kind === 'stamp'
+                                    ? {
+                                        ...prev,
+                                        mode: 'preset',
+                                        text: preset.label,
+                                        colorHex: preset.colorHex,
+                                        style: preset.style
+                                      }
+                                    : prev
+                                )
+                              }
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="insp-stamp-text">
+                          Stamp Text
+                        </label>
+                        <input
+                          id="insp-stamp-text"
+                          className="input"
+                          value={selectedEdit.text}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'stamp'
+                                ? { ...prev, text: e.target.value.toUpperCase() }
+                                : prev
+                            )
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="insp-stamp-sub">
+                          Date / Subtitle
+                        </label>
+                        <input
+                          id="insp-stamp-sub"
+                          className="input"
+                          value={selectedEdit.subtitle ?? ''}
+                          placeholder="Optional date or note"
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'stamp'
+                                ? { ...prev, subtitle: e.target.value || undefined }
+                                : prev
+                            )
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="insp-stamp-style">
+                          Frame Style
+                        </label>
+                        <select
+                          id="insp-stamp-style"
+                          className="select"
+                          value={selectedEdit.style}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'stamp'
+                                ? { ...prev, style: e.target.value as StampStyle }
+                                : prev
+                            )
+                          }
+                        >
+                          <option value="double">Double Rubber Frame</option>
+                          <option value="solid">Bold Solid Frame</option>
+                          <option value="rounded">Official Seal Rules</option>
+                          <option value="filled">Filled Badge</option>
+                        </select>
+                      </div>
+
+                      <div className="field-group">
+                        <span className="field-label">Stamp Color</span>
+                        <div className="color-input-row">
+                          <input
+                            type="color"
+                            className="color-swatch"
+                            value={selectedEdit.colorHex}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'stamp' ? { ...prev, colorHex: e.target.value } : prev
+                              )
+                            }
+                          />
+                          <input
+                            className="input"
+                            style={{ fontFamily: 'var(--font-mono)' }}
+                            value={selectedEdit.colorHex}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'stamp' ? { ...prev, colorHex: e.target.value } : prev
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="insp-stamp-rot">
+                      <span>Tilt Angle</span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>
+                        {selectedEdit.rotationDeg}°
+                      </span>
+                    </label>
+                    <input
+                      id="insp-stamp-rot"
+                      type="range"
+                      min={-45}
+                      max={45}
+                      step={1}
+                      value={selectedEdit.rotationDeg}
+                      onChange={(e) =>
+                        onUpdateEdit(selectedEdit.id, (prev) =>
+                          prev.kind === 'stamp'
+                            ? { ...prev, rotationDeg: Number(e.target.value) }
+                            : prev
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="insp-stamp-op">
+                      <span>Opacity</span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>
+                        {Math.round(selectedEdit.opacity * 100)}%
+                      </span>
+                    </label>
+                    <input
+                      id="insp-stamp-op"
+                      type="range"
+                      min={0.25}
+                      max={1}
+                      step={0.05}
+                      value={selectedEdit.opacity}
+                      onChange={(e) =>
+                        onUpdateEdit(selectedEdit.id, (prev) =>
+                          prev.kind === 'stamp'
+                            ? { ...prev, opacity: Number(e.target.value) }
+                            : prev
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="field-row">
                     <div className="field-group">
-                      <label className="field-label" htmlFor="sig-text">
-                        Signature Text
+                      <label className="field-label" htmlFor="stamp-w">
+                        Width (pt)
                       </label>
                       <input
-                        id="sig-text"
+                        id="stamp-w"
+                        type="number"
                         className="input"
-                        value={selectedEdit.typedText ?? ''}
-                        onChange={(e) =>
+                        min={40}
+                        max={480}
+                        value={Math.round(selectedEdit.pdfWidth)}
+                        onChange={(e) => {
+                          const w = Math.max(40, Number(e.target.value) || 140);
                           onUpdateEdit(selectedEdit.id, (prev) =>
-                            prev.kind === 'signature' ? { ...prev, typedText: e.target.value } : prev
-                          )
-                        }
+                            prev.kind === 'stamp' ? { ...prev, pdfWidth: w } : prev
+                          );
+                        }}
                       />
                     </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="stamp-h">
+                        Height (pt)
+                      </label>
+                      <input
+                        id="stamp-h"
+                        type="number"
+                        className="input"
+                        min={24}
+                        max={260}
+                        value={Math.round(selectedEdit.pdfHeight)}
+                        onChange={(e) => {
+                          const h = Math.max(24, Number(e.target.value) || 54);
+                          onUpdateEdit(selectedEdit.id, (prev) =>
+                            prev.kind === 'stamp' ? { ...prev, pdfHeight: h } : prev
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={selectedEdit.coverUnderlying}
+                      onChange={(e) =>
+                        onUpdateEdit(selectedEdit.id, (prev) =>
+                          prev.kind === 'stamp'
+                            ? { ...prev, coverUnderlying: e.target.checked }
+                            : prev
+                        )
+                      }
+                    />
+                    <span>Cover old stamp underneath</span>
+                  </label>
+
+                  {selectedEdit.coverUnderlying && (
+                    <div className="field-group">
+                      <span className="field-label">Backing Color</span>
+                      <div className="color-input-row">
+                        <input
+                          type="color"
+                          className="color-swatch"
+                          value={selectedEdit.coverColorHex}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'stamp'
+                                ? { ...prev, coverColorHex: e.target.value }
+                                : prev
+                            )
+                          }
+                        />
+                        <input
+                          className="input"
+                          style={{ fontFamily: 'var(--font-mono)' }}
+                          value={selectedEdit.coverColorHex}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'stamp'
+                                ? { ...prev, coverColorHex: e.target.value }
+                                : prev
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
                   )}
+                </>
+              )}
+
+              {selectedEdit.kind === 'signature' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ width: '100%' }}
+                    onClick={() => onEditSignature(selectedEdit.id)}
+                  >
+                    {selectedEdit.mode === 'drawn' ? <PenTool size={13} /> : <RefreshCw size={13} />}
+                    <span>Edit / Replace Signature</span>
+                  </button>
+
+                  {selectedEdit.mode === 'typed' && (
+                    <>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="sig-text">
+                          Signature Text
+                        </label>
+                        <input
+                          id="sig-text"
+                          className="input"
+                          value={selectedEdit.typedText ?? ''}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'signature' ? { ...prev, typedText: e.target.value } : prev
+                            )
+                          }
+                        />
+                      </div>
+
+                      <div className="field-row">
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="sig-font-fam">
+                            Style
+                          </label>
+                          <select
+                            id="sig-font-fam"
+                            className="select"
+                            value={selectedEdit.fontFamily}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'signature'
+                                  ? { ...prev, fontFamily: e.target.value as StandardFontFamily }
+                                  : prev
+                              )
+                            }
+                          >
+                            <option value="times">Serif Italic</option>
+                            <option value="helvetica">Clean Italic</option>
+                          </select>
+                        </div>
+
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="sig-font-size">
+                            Size (pt)
+                          </label>
+                          <input
+                            id="sig-font-size"
+                            type="number"
+                            className="input"
+                            min={10}
+                            max={60}
+                            value={selectedEdit.fontSizePt}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'signature'
+                                  ? { ...prev, fontSizePt: Math.max(10, Number(e.target.value) || 22) }
+                                  : prev
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field-group">
+                        <span className="field-label">Ink Color</span>
+                        <div className="color-input-row">
+                          <input
+                            type="color"
+                            className="color-swatch"
+                            value={selectedEdit.inkHex}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'signature' ? { ...prev, inkHex: e.target.value } : prev
+                              )
+                            }
+                          />
+                          <input
+                            className="input"
+                            style={{ fontFamily: 'var(--font-mono)' }}
+                            value={selectedEdit.inkHex}
+                            onChange={(e) =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'signature' ? { ...prev, inkHex: e.target.value } : prev
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="sig-op">
+                      <span>Opacity</span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>
+                        {Math.round((selectedEdit.opacity ?? 1) * 100)}%
+                      </span>
+                    </label>
+                    <input
+                      id="sig-op"
+                      type="range"
+                      min={0.3}
+                      max={1}
+                      step={0.05}
+                      value={selectedEdit.opacity ?? 1}
+                      onChange={(e) =>
+                        onUpdateEdit(selectedEdit.id, (prev) =>
+                          prev.kind === 'signature'
+                            ? { ...prev, opacity: Number(e.target.value) }
+                            : prev
+                        )
+                      }
+                    />
+                  </div>
+
                   <label className="checkbox-row">
                     <input
                       type="checkbox"
@@ -626,6 +1020,57 @@ export function InspectorPanel({
                     />
                     <span>Show signature baseline</span>
                   </label>
+
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedEdit.coverUnderlying)}
+                      onChange={(e) =>
+                        onUpdateEdit(selectedEdit.id, (prev) =>
+                          prev.kind === 'signature'
+                            ? {
+                                ...prev,
+                                coverUnderlying: e.target.checked,
+                                coverColorHex: prev.coverColorHex || '#ffffff'
+                              }
+                            : prev
+                        )
+                      }
+                    />
+                    <span>Cover old signature underneath</span>
+                  </label>
+
+                  {selectedEdit.coverUnderlying && (
+                    <div className="field-group">
+                      <span className="field-label">Backing Color</span>
+                      <div className="color-input-row">
+                        <input
+                          type="color"
+                          className="color-swatch"
+                          value={selectedEdit.coverColorHex || '#ffffff'}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'signature'
+                                ? { ...prev, coverColorHex: e.target.value }
+                                : prev
+                            )
+                          }
+                        />
+                        <input
+                          className="input"
+                          style={{ fontFamily: 'var(--font-mono)' }}
+                          value={selectedEdit.coverColorHex || '#ffffff'}
+                          onChange={(e) =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'signature'
+                                ? { ...prev, coverColorHex: e.target.value }
+                                : prev
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -633,8 +1078,9 @@ export function InspectorPanel({
             <div className="section-card">
               <p className="section-title">Quick Guide</p>
               <p className="preset-desc">
-                Click any text on the page to edit it in the matched font. Use Logo / Image with
-                &quot;Cover underlying logo&quot; enabled to swap an existing header mark cleanly.
+                Click any text on the page to edit it in the matched font, place editable stamps or
+                signatures (double-click to modify or delete anytime), or convert JPG/PNG images to
+                PDF.
               </p>
             </div>
           )}

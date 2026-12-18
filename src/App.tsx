@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ImageToPdfModal } from './components/ImageToPdfModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PageSidebar } from './components/PageSidebar';
 import { PdfWorkspace } from './components/PdfWorkspace';
 import { SignatureModal, type SignatureResult } from './components/SignatureModal';
+import { StampModal, type StampResult } from './components/StampModal';
 import { Toolbar } from './components/Toolbar';
+import { normalizeBrowserImageFile } from './lib/imageToPdf';
 import { applyEditsAndExport } from './lib/pdfEditor';
 import { loadPdfProxy, type LoadedPdfProxy } from './lib/pdfInspector';
 import { collectPluginFontAliases } from './lib/presets';
@@ -16,7 +19,9 @@ import type {
   PluginManifest,
   PluginPresetAction,
   RotationDelta,
+  SignatureEdit,
   SourceDocument,
+  StampEdit,
   StandardFontFamily,
   ToolMode
 } from './lib/types';
@@ -44,6 +49,11 @@ export default function App() {
   const [zoom, setZoom] = useState(1.15);
   const [isExporting, setIsExporting] = useState(false);
   const [signatureOpen, setSignatureOpen] = useState(false);
+  const [editingSignatureId, setEditingSignatureId] = useState<string | null>(null);
+  const [stampOpen, setStampOpen] = useState(false);
+  const [editingStampId, setEditingStampId] = useState<string | null>(null);
+  const [imageToPdfOpen, setImageToPdfOpen] = useState(false);
+  const [pendingConverterFiles, setPendingConverterFiles] = useState<File[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   const [textDefaults, setTextDefaults] = useState<{
@@ -213,6 +223,11 @@ export default function App() {
     [loadNewPdfBytes, showToast]
   );
 
+  const handleDropImageFiles = useCallback((files: File[]) => {
+    setPendingConverterFiles(files);
+    setImageToPdfOpen(true);
+  }, []);
+
   const handleUpdateEdit = useCallback(
     (editId: string, updater: (edit: DocumentEdit) => DocumentEdit, recordHistory = true) => {
       if (recordHistory) {
@@ -344,19 +359,16 @@ export default function App() {
   const handleImageFileSelected = useCallback(
     async (file: File) => {
       if (!activePageId) return;
-      const mimeType: 'image/png' | 'image/jpeg' =
-        file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : 'image/png';
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const previewDataUrl = bytesToDataUrl(bytes, mimeType);
+      let normalized;
+      try {
+        normalized = await normalizeBrowserImageFile(file);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unsupported image format.');
+        return;
+      }
 
-      // Measure natural dimensions cleanly
-      const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve({ w: img.naturalWidth || 120, h: img.naturalHeight || 60 });
-        img.onerror = () => resolve({ w: 120, h: 60 });
-        img.src = previewDataUrl;
-      });
-      const aspectRatio = dims.w / Math.max(1, dims.h);
+      const { bytes, mimeType, previewDataUrl, widthPx, heightPx } = normalized;
+      const aspectRatio = widthPx / Math.max(1, heightPx);
 
       const replacingId = replacingImageEditIdRef.current;
       replacingImageEditIdRef.current = null;
@@ -381,7 +393,7 @@ export default function App() {
         return;
       }
 
-      const defaultW = Math.min(160, Math.max(48, dims.w * 0.5));
+      const defaultW = Math.min(160, Math.max(48, widthPx * 0.5));
       const defaultH = defaultW / aspectRatio;
       const edit: DocumentEdit = {
         id: makeId('img'),
@@ -436,20 +448,125 @@ export default function App() {
     [commitSnapshot, showToast]
   );
 
+  const handleApplyStamp = useCallback(
+    (stamp: StampResult) => {
+      if (!activePageId) return;
+      if (editingStampId) {
+        commitSnapshot((prev) => ({
+          ...prev,
+          edits: prev.edits.map((e) =>
+            e.id === editingStampId && e.kind === 'stamp'
+              ? {
+                  ...e,
+                  mode: stamp.mode,
+                  text: stamp.text,
+                  subtitle: stamp.subtitle,
+                  style: stamp.style,
+                  colorHex: stamp.colorHex,
+                  rotationDeg: stamp.rotationDeg,
+                  opacity: stamp.opacity,
+                  coverUnderlying: stamp.coverUnderlying,
+                  coverColorHex: stamp.coverColorHex,
+                  imageName: stamp.imageName,
+                  bytes: stamp.bytes,
+                  mimeType: stamp.mimeType,
+                  previewDataUrl: stamp.previewDataUrl
+                }
+              : e
+          )
+        }));
+        setEditingStampId(null);
+        showToast(`Updated stamp "${stamp.text}"`);
+        return;
+      }
+
+      const defaultW = stamp.mode === 'image' ? 140 : 172;
+      const defaultH =
+        stamp.mode === 'image' && stamp.aspectRatio
+          ? Math.max(42, Math.min(150, Number((defaultW / stamp.aspectRatio).toFixed(1))))
+          : stamp.subtitle
+            ? 62
+            : 54;
+
+      const edit: StampEdit = {
+        id: makeId('stamp'),
+        kind: 'stamp',
+        pagePlanId: activePageId,
+        mode: stamp.mode,
+        text: stamp.text,
+        subtitle: stamp.subtitle,
+        style: stamp.style,
+        colorHex: stamp.colorHex,
+        rotationDeg: stamp.rotationDeg,
+        opacity: stamp.opacity,
+        coverUnderlying: stamp.coverUnderlying,
+        coverColorHex: stamp.coverColorHex,
+        imageName: stamp.imageName,
+        bytes: stamp.bytes,
+        mimeType: stamp.mimeType,
+        previewDataUrl: stamp.previewDataUrl,
+        pdfX: 372,
+        pdfY: 596,
+        pdfWidth: defaultW,
+        pdfHeight: defaultH
+      };
+      commitSnapshot((prev) => ({
+        ...prev,
+        edits: [...prev.edits, edit]
+      }));
+      setSelectedEditId(edit.id);
+      setTool('select');
+      showToast('Stamp placed — drag, resize, double-click to edit, or press Delete to remove');
+    },
+    [activePageId, editingStampId, commitSnapshot, showToast]
+  );
+
   const handleApplySignature = useCallback(
     (sig: SignatureResult) => {
       if (!activePageId) return;
-      const edit: DocumentEdit = {
+      if (editingSignatureId) {
+        commitSnapshot((prev) => ({
+          ...prev,
+          edits: prev.edits.map((e) =>
+            e.id === editingSignatureId && e.kind === 'signature'
+              ? {
+                  ...e,
+                  mode: sig.mode,
+                  pngBytes: sig.pngBytes,
+                  mimeType: sig.mimeType,
+                  imageName: sig.imageName,
+                  previewDataUrl: sig.previewDataUrl,
+                  typedText: sig.typedText,
+                  fontFamily: sig.fontFamily,
+                  inkHex: sig.inkHex,
+                  showBaseline: sig.showBaseline,
+                  coverUnderlying: sig.coverUnderlying,
+                  coverColorHex: sig.coverColorHex
+                }
+              : e
+          )
+        }));
+        setEditingSignatureId(null);
+        showToast('Signature updated');
+        return;
+      }
+
+      const edit: SignatureEdit = {
         id: makeId('sig'),
         kind: 'signature',
         pagePlanId: activePageId,
         mode: sig.mode,
         pngBytes: sig.pngBytes,
+        mimeType: sig.mimeType,
+        imageName: sig.imageName,
         previewDataUrl: sig.previewDataUrl,
         typedText: sig.typedText,
         fontFamily: sig.fontFamily,
         fontSizePt: 22,
         inkHex: sig.inkHex,
+        opacity: 1,
+        coverUnderlying: sig.coverUnderlying,
+        coverColorHex: sig.coverColorHex,
         pdfX: 54,
         pdfY: 120,
         pdfWidth: 180,
@@ -462,9 +579,9 @@ export default function App() {
       }));
       setSelectedEditId(edit.id);
       setTool('select');
-      showToast('Signature placed — drag or resize to fit the signature line');
+      showToast('Signature placed — drag, resize, double-click to edit, or press Delete to remove');
     },
-    [activePageId, commitSnapshot, showToast]
+    [activePageId, editingSignatureId, commitSnapshot, showToast]
   );
 
   const handleMovePage = useCallback(
@@ -716,12 +833,27 @@ export default function App() {
         setTool('add-text');
       } else if (e.key.toLowerCase() === 'w') {
         setTool('whiteout');
+      } else if (e.key.toLowerCase() === 'm' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen) {
+        setEditingStampId(null);
+        setStampOpen(true);
+      } else if (e.key.toLowerCase() === 's' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen) {
+        setEditingSignatureId(null);
+        setSignatureOpen(true);
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, selectedEditId, handleDeleteEdit]);
+  }, [
+    handleUndo,
+    handleRedo,
+    selectedEditId,
+    handleDeleteEdit,
+    present.pagePlan.length,
+    stampOpen,
+    signatureOpen,
+    imageToPdfOpen
+  ]);
 
   const hasDocument = present.pagePlan.length > 0;
   const activePageIndex = present.pagePlan.findIndex((p) => p.id === activePageId);
@@ -735,6 +867,16 @@ export default function App() {
     () => present.edits.find((e) => e.id === selectedEditId) ?? null,
     [present.edits, selectedEditId]
   );
+  const editingStamp = useMemo(() => {
+    if (!editingStampId) return null;
+    const found = present.edits.find((e) => e.id === editingStampId);
+    return found && found.kind === 'stamp' ? found : null;
+  }, [present.edits, editingStampId]);
+  const editingSignature = useMemo(() => {
+    if (!editingSignatureId) return null;
+    const found = present.edits.find((e) => e.id === editingSignatureId);
+    return found && found.kind === 'signature' ? found : null;
+  }, [present.edits, editingSignatureId]);
 
   return (
     <div className="app-shell">
@@ -750,13 +892,21 @@ export default function App() {
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenPdfClick={() => openFileInputRef.current?.click()}
+        onOpenImageToPdf={() => setImageToPdfOpen(true)}
         onMergePdfClick={() => mergeFileInputRef.current?.click()}
         onOpenSample={handleOpenSample}
         onInsertImageClick={() => {
           replacingImageEditIdRef.current = null;
           imageFileInputRef.current?.click();
         }}
-        onOpenSignature={() => setSignatureOpen(true)}
+        onOpenStamp={() => {
+          setEditingStampId(null);
+          setStampOpen(true);
+        }}
+        onOpenSignature={() => {
+          setEditingSignatureId(null);
+          setSignatureOpen(true);
+        }}
         onDownloadPdf={handleDownloadPdf}
         isExporting={isExporting}
         theme={theme}
@@ -778,6 +928,7 @@ export default function App() {
           onDeletePage={handleDeletePage}
           onInsertBlankPage={handleInsertBlankPage}
           onMergePdfClick={() => mergeFileInputRef.current?.click()}
+          onOpenImageToPdf={() => setImageToPdfOpen(true)}
         />
 
         <PdfWorkspace
@@ -796,8 +947,18 @@ export default function App() {
           onCanvasAddText={handleCanvasAddText}
           onCanvasAddWhiteout={handleCanvasAddWhiteout}
           onOpenPdfClick={() => openFileInputRef.current?.click()}
+          onOpenImageToPdf={() => setImageToPdfOpen(true)}
           onOpenSample={handleOpenSample}
           onDropPdfFile={handleDropPdfFile}
+          onDropImageFiles={handleDropImageFiles}
+          onEditStamp={(id) => {
+            setEditingStampId(id);
+            setStampOpen(true);
+          }}
+          onEditSignature={(id) => {
+            setEditingSignatureId(id);
+            setSignatureOpen(true);
+          }}
         />
 
         <InspectorPanel
@@ -812,14 +973,47 @@ export default function App() {
             imageFileInputRef.current?.click();
           }}
           onSwapWithDemoLogo={handleSwapWithDemoLogo}
+          onEditStamp={(id) => {
+            setEditingStampId(id);
+            setStampOpen(true);
+          }}
+          onEditSignature={(id) => {
+            setEditingSignatureId(id);
+            setSignatureOpen(true);
+          }}
           onApplyPluginDefaults={handleApplyPluginDefaults}
           onTriggerPresetAction={handleTriggerPresetAction}
         />
       </div>
 
+      <ImageToPdfModal
+        isOpen={imageToPdfOpen}
+        hasOpenDocument={hasDocument}
+        initialFiles={pendingConverterFiles}
+        onClearInitialFiles={() => setPendingConverterFiles([])}
+        onClose={() => setImageToPdfOpen(false)}
+        onOpenGeneratedPdf={loadNewPdfBytes}
+        onAppendGeneratedPdf={mergePdfBytes}
+        onNotify={showToast}
+      />
+
+      <StampModal
+        isOpen={stampOpen}
+        initialEdit={editingStamp}
+        onClose={() => {
+          setStampOpen(false);
+          setEditingStampId(null);
+        }}
+        onApply={handleApplyStamp}
+      />
+
       <SignatureModal
         isOpen={signatureOpen}
-        onClose={() => setSignatureOpen(false)}
+        initialEdit={editingSignature}
+        onClose={() => {
+          setSignatureOpen(false);
+          setEditingSignatureId(null);
+        }}
         onApply={handleApplySignature}
       />
 
@@ -857,7 +1051,7 @@ export default function App() {
       <input
         ref={imageFileInputRef}
         type="file"
-        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
         style={{ display: 'none' }}
         onChange={async (e) => {
           const file = e.target.files?.[0];

@@ -11,6 +11,11 @@ import {
   stripSubsetPrefix
 } from '../src/lib/fontMatcher';
 import {
+  buildPdfFromImages,
+  computePageAndImagePlacement,
+  type ImagePageInput
+} from '../src/lib/imageToPdf';
+import {
   applyEditsAndExport,
   computeReplacePatchRect,
   detectImageFormat,
@@ -489,5 +494,212 @@ describe('community preset plugins validation', () => {
     for (const res of results) {
       expect(res.ok, `${res.file}: ${res.errors.join('; ')}`).toBe(true);
     }
+  });
+});
+
+describe('imageToPdf — multi-image conversion, sizing, margins & rotation', () => {
+  it('computes exact centered geometry across 0/90/180/270 clockwise rotations and page presets', () => {
+    const a4 = computePageAndImagePlacement(1000, 500, 0, { pageSize: 'a4', marginPt: 18 });
+    expect(a4.pageWidthPt).toBeCloseTo(595.28, 2);
+    expect(a4.pageHeightPt).toBeCloseTo(841.89, 2);
+    expect(a4.pdfRotateDeg).toBe(0);
+    expect(a4.drawWidth).toBeCloseTo(559.28, 1);
+    expect(a4.drawHeight).toBeCloseTo(279.64, 1);
+
+    const rot90 = computePageAndImagePlacement(1000, 500, 90, { pageSize: 'letter', marginPt: 36 });
+    expect(rot90.pageWidthPt).toBe(612);
+    expect(rot90.pageHeightPt).toBe(792);
+    expect(rot90.pdfRotateDeg).toBe(270);
+    // 1000x500 rotated 90 deg becomes tall (500 wide x 1000 tall visual aspect)
+    // Inside 540x720 available box, visual height fills 720 and visual width is 360
+    expect(rot90.drawWidth).toBeCloseTo(720, 1);
+    expect(rot90.drawHeight).toBeCloseTo(360, 1);
+    expect(rot90.drawX).toBeCloseTo((612 - 360) / 2, 1);
+    expect(rot90.drawY).toBeCloseTo((792 - 720) / 2 + 720, 1);
+
+    const rot180 = computePageAndImagePlacement(400, 200, 180, { pageSize: 'fit', marginPt: 0 });
+    expect(rot180.pdfRotateDeg).toBe(180);
+    expect(rot180.drawX).toBeCloseTo(rot180.pageWidthPt, 1);
+    expect(rot180.drawY).toBeCloseTo(rot180.pageHeightPt, 1);
+
+    const rot270 = computePageAndImagePlacement(400, 200, 270, {
+      pageSize: 'a4-landscape',
+      marginPt: 20
+    });
+    expect(rot270.pageWidthPt).toBeCloseTo(841.89, 2);
+    expect(rot270.pageHeightPt).toBeCloseTo(595.28, 2);
+    expect(rot270.pdfRotateDeg).toBe(90);
+  });
+
+  it('builds a valid multi-page PDF from multiple images with mixed rotations', async () => {
+    const pngBytes = createMinimalSampleLogoPng();
+    const previewDataUrl = bytesToDataUrl(pngBytes, 'image/png');
+    const inputs: ImagePageInput[] = [
+      {
+        id: 'i-1',
+        name: 'front-scan.png',
+        bytes: pngBytes,
+        mimeType: 'image/png',
+        previewDataUrl,
+        widthPx: 64,
+        heightPx: 64,
+        rotation: 0
+      },
+      {
+        id: 'i-2',
+        name: 'receipt-rotated.png',
+        bytes: pngBytes,
+        mimeType: 'image/png',
+        previewDataUrl,
+        widthPx: 64,
+        heightPx: 64,
+        rotation: 90
+      },
+      {
+        id: 'i-3',
+        name: 'back-scan.png',
+        bytes: pngBytes,
+        mimeType: 'image/png',
+        previewDataUrl,
+        widthPx: 64,
+        heightPx: 64,
+        rotation: 270
+      }
+    ];
+
+    const pdfBytes = await buildPdfFromImages(inputs, { pageSize: 'a4', marginPt: 18 });
+    expect(startsWithPdfHeader(pdfBytes)).toBe(true);
+
+    const loaded = await PDFDocument.load(pdfBytes, { updateMetadata: false });
+    expect(loaded.getPageCount()).toBe(3);
+    expect(loaded.getCreator()).toBe('localpdf');
+    expect(loaded.getPage(0).getSize().width).toBeCloseTo(595.28, 1);
+    expect(loaded.getPage(1).getSize().height).toBeCloseTo(841.89, 1);
+  });
+
+  it('throws cleanly when given zero images', async () => {
+    await expect(buildPdfFromImages([], { pageSize: 'a4', marginPt: 0 })).rejects.toThrow(
+      /at least one image/i
+    );
+  });
+});
+
+describe('stamps & upgraded signatures — vector, image & coverUnderlying export', () => {
+  it('exports vector stamps (double/solid/rounded/filled), custom image stamps, and image signatures cleanly', async () => {
+    const sampleBytes = await createSamplePdf();
+    const pngBytes = createMinimalSampleLogoPng();
+    const previewDataUrl = bytesToDataUrl(pngBytes, 'image/png');
+
+    const sources: SourceDocument[] = [
+      { id: 'src-s', name: 'sample.pdf', bytes: sampleBytes, pageCount: 2 }
+    ];
+    const pagePlan: PagePlanItem[] = [
+      { id: 'p-1', sourceDocId: 'src-s', sourcePageIndex: 0, rotationDelta: 0 }
+    ];
+
+    const edits: DocumentEdit[] = [
+      {
+        id: 'st-double',
+        kind: 'stamp',
+        pagePlanId: 'p-1',
+        mode: 'preset',
+        text: 'APPROVED',
+        subtitle: '2026-12-18',
+        style: 'double',
+        colorHex: '#15803d',
+        rotationDeg: -14,
+        opacity: 0.9,
+        coverUnderlying: true,
+        coverColorHex: '#ffffff',
+        pdfX: 360,
+        pdfY: 640,
+        pdfWidth: 172,
+        pdfHeight: 62
+      },
+      {
+        id: 'st-rounded',
+        kind: 'stamp',
+        pagePlanId: 'p-1',
+        mode: 'preset',
+        text: 'VERIFIED',
+        style: 'rounded',
+        colorHex: '#1d4ed8',
+        rotationDeg: 8,
+        opacity: 0.85,
+        coverUnderlying: false,
+        coverColorHex: '#ffffff',
+        pdfX: 120,
+        pdfY: 540,
+        pdfWidth: 160,
+        pdfHeight: 54
+      },
+      {
+        id: 'st-filled',
+        kind: 'stamp',
+        pagePlanId: 'p-1',
+        mode: 'preset',
+        text: 'URGENT',
+        subtitle: 'PAY TODAY',
+        style: 'filled',
+        colorHex: '#c2410c',
+        rotationDeg: 0,
+        opacity: 0.95,
+        coverUnderlying: false,
+        coverColorHex: '#ffffff',
+        pdfX: 120,
+        pdfY: 460,
+        pdfWidth: 150,
+        pdfHeight: 54
+      },
+      {
+        id: 'st-image',
+        kind: 'stamp',
+        pagePlanId: 'p-1',
+        mode: 'image',
+        text: 'company-seal.png',
+        style: 'solid',
+        colorHex: '#18181b',
+        rotationDeg: -10,
+        opacity: 0.88,
+        coverUnderlying: true,
+        coverColorHex: '#ffffff',
+        imageName: 'company-seal.png',
+        bytes: pngBytes,
+        mimeType: 'image/png',
+        previewDataUrl,
+        pdfX: 380,
+        pdfY: 460,
+        pdfWidth: 88,
+        pdfHeight: 88
+      },
+      {
+        id: 'sig-img',
+        kind: 'signature',
+        pagePlanId: 'p-1',
+        mode: 'image',
+        pngBytes,
+        mimeType: 'image/png',
+        imageName: 'scanned-sig.png',
+        previewDataUrl,
+        fontFamily: 'times',
+        fontSizePt: 22,
+        inkHex: '#18181b',
+        opacity: 0.92,
+        coverUnderlying: true,
+        coverColorHex: '#ffffff',
+        pdfX: 54,
+        pdfY: 110,
+        pdfWidth: 160,
+        pdfHeight: 48,
+        showBaseline: true
+      }
+    ];
+
+    const outBytes = await applyEditsAndExport(sources, pagePlan, edits);
+    expect(startsWithPdfHeader(outBytes)).toBe(true);
+    expect(outBytes.byteLength).toBeGreaterThan(sampleBytes.byteLength * 0.5);
+
+    const reloaded = await PDFDocument.load(outBytes, { updateMetadata: false });
+    expect(reloaded.getPageCount()).toBe(1);
   });
 });

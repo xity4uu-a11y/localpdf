@@ -150,17 +150,47 @@ export interface WhiteoutShapeEdit {
   opacity: number;
 }
 
+export type StampStyle = 'solid' | 'double' | 'rounded' | 'filled';
+
+export interface StampEdit {
+  id: string;
+  kind: 'stamp';
+  pagePlanId: string;
+  mode: 'preset' | 'image';
+  text: string;
+  subtitle?: string;
+  style: StampStyle;
+  colorHex: string;
+  rotationDeg: number;
+  opacity: number;
+  coverUnderlying: boolean;
+  coverColorHex: string;
+  imageName?: string;
+  bytes?: Uint8Array;
+  mimeType?: 'image/png' | 'image/jpeg';
+  previewDataUrl?: string;
+  pdfX: number;
+  pdfY: number;
+  pdfWidth: number;
+  pdfHeight: number;
+}
+
 export interface SignatureEdit {
   id: string;
   kind: 'signature';
   pagePlanId: string;
-  mode: 'drawn' | 'typed';
+  mode: 'drawn' | 'typed' | 'image';
   pngBytes?: Uint8Array;
+  mimeType?: 'image/png' | 'image/jpeg';
+  imageName?: string;
   previewDataUrl?: string;
   typedText?: string;
   fontFamily: StandardFontFamily;
   fontSizePt: number;
   inkHex: string;
+  opacity?: number;
+  coverUnderlying?: boolean;
+  coverColorHex?: string;
   pdfX: number;
   pdfY: number;
   pdfWidth: number;
@@ -173,6 +203,7 @@ export type DocumentEdit =
   | AddTextEdit
   | ImageOverlayEdit
   | WhiteoutShapeEdit
+  | StampEdit
   | SignatureEdit;
 
 export interface SourceDocument {
@@ -200,7 +231,14 @@ export interface EditorSnapshot {
   edits: DocumentEdit[];
 }
 
-export type ToolMode = 'select' | 'edit-text' | 'add-text' | 'image' | 'whiteout' | 'signature';
+export type ToolMode =
+  | 'select'
+  | 'edit-text'
+  | 'add-text'
+  | 'image'
+  | 'whiteout'
+  | 'stamp'
+  | 'signature';
 
 export interface PluginPresetAction {
   id: string;
