@@ -1,4 +1,7 @@
 <p align="center">
+
+![LocalPDF — Free In-Browser PDF Editor](./assets/localpdf-preview.png)
+
   <img src="assets/banner.svg" alt="localpdf — client-side browser PDF editor" width="100%" />
 </p>
 
