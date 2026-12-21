@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, FolderOpen, Images, ScanText, Sparkles } from 'lucide-react';
+import { FilePlus, FileText, FolderOpen, Images, ScanText, Sparkles } from 'lucide-react';
 import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
 import {
   enrichCrispInkHex,
@@ -63,6 +63,7 @@ interface PdfWorkspaceProps {
   onCanvasAddText: (pdfX: number, pdfY: number) => void;
   onCanvasAddWhiteout: (pdfX: number, pdfY: number, pdfWidth: number, pdfHeight: number) => void;
   onOpenPdfClick: () => void;
+  onOpenCleanPdf: () => void;
   onOpenImageToPdf: () => void;
   onOpenSample: () => void;
   onDropPdfFile: (file: File) => void;
@@ -137,6 +138,7 @@ export function PdfWorkspace({
   onCanvasAddText,
   onCanvasAddWhiteout,
   onOpenPdfClick,
+  onOpenCleanPdf,
   onOpenImageToPdf,
   onOpenSample,
   onDropPdfFile,
@@ -465,6 +467,10 @@ export function PdfWorkspace({
                 <FolderOpen size={14} />
                 <span>Choose PDF File</span>
               </button>
+              <button type="button" className="btn" onClick={onOpenCleanPdf}>
+                <FilePlus size={14} />
+                <span>Create Clean PDF</span>
+              </button>
               <button type="button" className="btn" onClick={onOpenImageToPdf}>
                 <Images size={14} />
                 <span>Images → PDF (JPG/PNG)</span>
@@ -599,7 +605,7 @@ export function PdfWorkspace({
 
   return (
     <main className="workspace">
-      {!activePage.isBlank && (activeLines.length === 0 || isOcrRunning) && (
+      {!activePage.isBlank && ((activeLines.length === 0 && pageEdits.length === 0) || isOcrRunning) && (
         <div className="scanned-action-bar" role="region" aria-label="Image PDF text & graphics tools">
           {isOcrRunning ? (
             <div className="scanned-bar-progress">
@@ -749,6 +755,11 @@ export function PdfWorkspace({
                           fontFamily: cssFont.fontFamily,
                           fontWeight: cssFont.fontWeight,
                           fontStyle: cssFont.fontStyle,
+                          textDecoration: edit.underline ? 'underline' : 'none',
+                          textTransform: edit.uppercase ? 'uppercase' : 'none',
+                          textAlign: edit.align ?? 'left',
+                          letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
+                          lineHeight: edit.lineHeight ?? 1.22,
                           fontSize: edit.fontSizePt * zoom,
                           color: edit.colorHex
                         }}
@@ -771,9 +782,13 @@ export function PdfWorkspace({
                           fontFamily: cssFont.fontFamily,
                           fontWeight: cssFont.fontWeight,
                           fontStyle: cssFont.fontStyle,
+                          textDecoration: edit.underline ? 'underline' : 'none',
+                          textTransform: edit.uppercase ? 'uppercase' : 'none',
+                          textAlign: edit.align ?? 'left',
+                          letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
                           fontSize: edit.fontSizePt * zoom,
                           color: edit.colorHex,
-                          lineHeight: 1.22,
+                          lineHeight: edit.lineHeight ?? 1.22,
                           whiteSpace: 'pre'
                         }}
                       >
@@ -789,6 +804,12 @@ export function PdfWorkspace({
                 const vpX = edit.pdfX * zoom;
                 const vpY = (pageDims.pageHeightPt - edit.pdfY - edit.fontSizePt * 0.9) * zoom;
                 const isInline = editingInlineId === edit.id;
+                const alignTransform =
+                  edit.align === 'center'
+                    ? 'translateX(-50%)'
+                    : edit.align === 'right'
+                      ? 'translateX(-100%)'
+                      : undefined;
 
                 return (
                   <div
@@ -797,6 +818,7 @@ export function PdfWorkspace({
                     style={{
                       left: vpX,
                       top: vpY,
+                      transform: alignTransform,
                       background: edit.backgroundHex || 'transparent',
                       padding: edit.backgroundHex ? `${3 * zoom}px ${5 * zoom}px` : 0,
                       opacity: edit.opacity
@@ -822,6 +844,11 @@ export function PdfWorkspace({
                           fontFamily: cssFont.fontFamily,
                           fontWeight: cssFont.fontWeight,
                           fontStyle: cssFont.fontStyle,
+                          textDecoration: edit.underline ? 'underline' : 'none',
+                          textTransform: edit.uppercase ? 'uppercase' : 'none',
+                          textAlign: edit.align ?? 'left',
+                          letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
+                          lineHeight: edit.lineHeight ?? 1.25,
                           fontSize: edit.fontSizePt * zoom,
                           color: edit.colorHex
                         }}
@@ -841,9 +868,13 @@ export function PdfWorkspace({
                           fontFamily: cssFont.fontFamily,
                           fontWeight: cssFont.fontWeight,
                           fontStyle: cssFont.fontStyle,
+                          textDecoration: edit.underline ? 'underline' : 'none',
+                          textTransform: edit.uppercase ? 'uppercase' : 'none',
+                          textAlign: edit.align ?? 'left',
+                          letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
                           fontSize: edit.fontSizePt * zoom,
                           color: edit.colorHex,
-                          lineHeight: 1.25,
+                          lineHeight: edit.lineHeight ?? 1.25,
                           whiteSpace: 'pre'
                         }}
                       >

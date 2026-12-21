@@ -1,4 +1,5 @@
 export type StandardFontFamily = 'helvetica' | 'times' | 'courier';
+export type TextAlign = 'left' | 'center' | 'right';
 
 export type StandardFontKey =
   | 'Helvetica'
@@ -105,6 +106,11 @@ export interface ReplaceTextEdit {
   fontFamily: StandardFontFamily;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
+  uppercase?: boolean;
+  align?: TextAlign;
+  letterSpacingPt?: number;
+  lineHeight?: number;
   fontSizePt: number;
   colorHex: string;
   backgroundHex: string;
@@ -123,6 +129,11 @@ export interface AddTextEdit {
   fontFamily: StandardFontFamily;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
+  uppercase?: boolean;
+  align?: TextAlign;
+  letterSpacingPt?: number;
+  lineHeight?: number;
   fontSizePt: number;
   colorHex: string;
   backgroundHex?: string;

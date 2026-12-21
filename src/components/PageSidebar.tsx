@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  FilePlus,
   FilePlus2,
   Images,
   PlusSquare,
@@ -67,6 +68,7 @@ interface PageSidebarProps {
   onInsertBlankPage: () => void;
   onMergePdfClick: () => void;
   onOpenImageToPdf: () => void;
+  onOpenCleanPdf: () => void;
 }
 
 export function PageSidebar({
@@ -80,7 +82,8 @@ export function PageSidebar({
   onDeletePage,
   onInsertBlankPage,
   onMergePdfClick,
-  onOpenImageToPdf
+  onOpenImageToPdf,
+  onOpenCleanPdf
 }: PageSidebarProps) {
   const editCounts = new Map<string, number>();
   for (const e of edits) {
@@ -176,6 +179,10 @@ export function PageSidebar({
       </div>
 
       <div className="sidebar-footer">
+        <button type="button" className="btn" onClick={onOpenCleanPdf} style={{ width: '100%' }}>
+          <FilePlus size={13} />
+          <span>New Clean PDF</span>
+        </button>
         <button type="button" className="btn" onClick={onOpenImageToPdf} style={{ width: '100%' }}>
           <Images size={13} />
           <span>Images → PDF</span>

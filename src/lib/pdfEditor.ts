@@ -186,6 +186,81 @@ function toPdfRgb(hex: string) {
   return rgb(r, g, b);
 }
 
+function measureTrackedTextWidth(
+  font: PDFFont,
+  text: string,
+  size: number,
+  letterSpacingPt: number
+): number {
+  if (!text) return 0;
+  const baseW = font.widthOfTextAtSize(text, size);
+  if (!letterSpacingPt || text.length <= 1) return baseW;
+  return baseW + letterSpacingPt * (text.length - 1);
+}
+
+function drawStyledLine(
+  page: ReturnType<PDFDocument['addPage']>,
+  line: string,
+  opts: {
+    x: number;
+    y: number;
+    size: number;
+    font: PDFFont;
+    colorHex: string;
+    opacity?: number;
+    align?: 'left' | 'center' | 'right';
+    underline?: boolean;
+    letterSpacingPt?: number;
+  }
+) {
+  if (line.length === 0) return;
+  const tracking = Math.max(0, opts.letterSpacingPt ?? 0);
+  const lineW = measureTrackedTextWidth(opts.font, line, opts.size, tracking);
+  let startX = opts.x;
+  if (opts.align === 'center') {
+    startX = opts.x - lineW / 2;
+  } else if (opts.align === 'right') {
+    startX = opts.x - lineW;
+  }
+  const color = toPdfRgb(opts.colorHex);
+  const opacity = opts.opacity ?? 1;
+
+  if (tracking <= 0.05) {
+    page.drawText(line, {
+      x: startX,
+      y: opts.y,
+      size: opts.size,
+      font: opts.font,
+      color,
+      opacity
+    });
+  } else {
+    let cursorX = startX;
+    for (const ch of line) {
+      page.drawText(ch, {
+        x: cursorX,
+        y: opts.y,
+        size: opts.size,
+        font: opts.font,
+        color,
+        opacity
+      });
+      cursorX += opts.font.widthOfTextAtSize(ch, opts.size) + tracking;
+    }
+  }
+
+  if (opts.underline) {
+    const underlineY = opts.y - Math.max(1, opts.size * 0.13);
+    page.drawLine({
+      start: { x: startX, y: underlineY },
+      end: { x: startX + lineW, y: underlineY },
+      thickness: Math.max(0.6, opts.size * 0.065),
+      color,
+      opacity
+    });
+  }
+}
+
 /**
  * Applies all non-destructive edits, page reorganizations, rotations, blank
  * insertions, and multi-PDF merges to produce clean, watermark-free PDF bytes
@@ -307,40 +382,57 @@ export async function applyEditsAndExport(
           });
         }
 
-        const safeText = sanitizeForWinAnsi(edit.text);
+        const rawText = edit.uppercase ? edit.text.toUpperCase() : edit.text;
+        const safeText = sanitizeForWinAnsi(rawText);
         if (safeText.length > 0) {
           const font = await getFont(edit.fontFamily, edit.bold, edit.italic);
           const lines = safeText.split(/\r?\n/);
-          const lineHeight = edit.fontSizePt * 1.22;
+          const lineHeight = edit.fontSizePt * (edit.lineHeight ?? 1.22);
+          const anchorX =
+            edit.align === 'center'
+              ? edit.patchRect.x + edit.patchRect.width / 2
+              : edit.align === 'right'
+                ? edit.patchRect.x + edit.patchRect.width
+                : edit.pdfX;
           lines.forEach((line, idx) => {
-            if (line.length === 0) return;
-            page.drawText(line, {
-              x: edit.pdfX,
+            drawStyledLine(page, line, {
+              x: anchorX,
               y: edit.baselineY - idx * lineHeight,
               size: edit.fontSizePt,
               font,
-              color: toPdfRgb(edit.colorHex)
+              colorHex: edit.colorHex,
+              align: edit.align ?? 'left',
+              underline: edit.underline,
+              letterSpacingPt: edit.letterSpacingPt
             });
           });
         }
       } else if (edit.kind === 'add-text') {
-        const safeText = sanitizeForWinAnsi(edit.text);
+        const rawText = edit.uppercase ? edit.text.toUpperCase() : edit.text;
+        const safeText = sanitizeForWinAnsi(rawText);
         if (safeText.length === 0) continue;
 
         const font = await getFont(edit.fontFamily, edit.bold, edit.italic);
         const lines = safeText.split(/\r?\n/);
-        const lineHeight = edit.fontSizePt * 1.25;
+        const lineHeight = edit.fontSizePt * (edit.lineHeight ?? 1.25);
+        const tracking = Math.max(0, edit.letterSpacingPt ?? 0);
 
         if (edit.backgroundHex) {
           const maxLineWidth = lines.reduce(
-            (max, l) => Math.max(max, font.widthOfTextAtSize(l || ' ', edit.fontSizePt)),
+            (max, l) => Math.max(max, measureTrackedTextWidth(font, l || ' ', edit.fontSizePt, tracking)),
             24
           );
           const totalHeight = lines.length * lineHeight;
           const padX = 5;
           const padY = 4;
+          const bgStartX =
+            edit.align === 'center'
+              ? edit.pdfX - maxLineWidth / 2
+              : edit.align === 'right'
+                ? edit.pdfX - maxLineWidth
+                : edit.pdfX;
           page.drawRectangle({
-            x: edit.pdfX - padX,
+            x: bgStartX - padX,
             y: edit.pdfY - (lines.length - 1) * lineHeight - edit.fontSizePt * 0.25 - padY,
             width: maxLineWidth + padX * 2,
             height: totalHeight + padY * 2,
@@ -350,14 +442,16 @@ export async function applyEditsAndExport(
         }
 
         lines.forEach((line, idx) => {
-          if (line.length === 0) return;
-          page.drawText(line, {
+          drawStyledLine(page, line, {
             x: edit.pdfX,
             y: edit.pdfY - idx * lineHeight,
             size: edit.fontSizePt,
             font,
-            color: toPdfRgb(edit.colorHex),
-            opacity: edit.opacity
+            colorHex: edit.colorHex,
+            opacity: edit.opacity,
+            align: edit.align ?? 'left',
+            underline: edit.underline,
+            letterSpacingPt: tracking
           });
         });
       } else if (edit.kind === 'shape') {

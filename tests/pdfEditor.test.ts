@@ -13,6 +13,14 @@ import {
   stripSubsetPrefix
 } from '../src/lib/fontMatcher';
 import {
+  buildCleanPdfBaseAndEdits,
+  buildCleanPdfDownloadBytes,
+  FONT_STYLE_PRESETS,
+  resolveCleanPageDimensions,
+  unitToPoints,
+  type CleanPdfConfig
+} from '../src/lib/cleanPdfBuilder';
+import {
   createEnhanceSettings,
   enhanceImageDataPixels,
   isEnhancementActive
@@ -831,7 +839,7 @@ describe('ocrEngine & crisp ink enrichment — multi-column vouchers & bold dete
         kind: 'replace-text',
         pagePlanId: 'p-hd',
         originalText: '«Name»',
-        text: 'Awais Soomro',
+        text: 'Jordan Ellis',
         patchRect: { x: 100, y: 600, width: 110, height: 14 },
         pdfX: 100,
         baselineY: 603,
@@ -861,5 +869,98 @@ describe('ocrEngine & crisp ink enrichment — multi-column vouchers & bold dete
     const reloaded = await PDFDocument.load(outBytes, { updateMetadata: false });
     expect(reloaded.getPageCount()).toBe(1);
     expect(reloaded.getPage(0).getSize().width).toBeCloseTo(595.28, 1);
+  });
+});
+
+describe('cleanPdfBuilder — custom dimensions, logo placement, templates & styled vector typography', () => {
+  it('converts mm/in/px/pt accurately and respects portrait/landscape orientation', () => {
+    expect(unitToPoints(210, 'mm')).toBeCloseTo(595.28, 1);
+    expect(unitToPoints(8.5, 'in')).toBeCloseTo(612, 2);
+    expect(unitToPoints(400, 'px')).toBeCloseTo(300, 2);
+
+    const a4Land = resolveCleanPageDimensions({
+      pagePreset: 'a4',
+      customWidth: 210,
+      customHeight: 297,
+      customUnit: 'mm',
+      orientation: 'landscape'
+    });
+    expect(a4Land.widthPt).toBeCloseTo(841.89, 1);
+    expect(a4Land.heightPt).toBeCloseTo(595.28, 1);
+
+    const customMm = resolveCleanPageDimensions({
+      pagePreset: 'custom',
+      customWidth: 150,
+      customHeight: 100,
+      customUnit: 'mm',
+      orientation: 'landscape'
+    });
+    expect(customMm.widthPt).toBeCloseTo(425.2, 1);
+    expect(customMm.heightPt).toBeCloseTo(283.46, 1);
+  });
+
+  it('builds a clean multi-page custom-sized vector PDF with logo, frame, and styled font options (underline, uppercase, tracking, center align)', async () => {
+    const logoPng = createMinimalSampleLogoPng();
+    const preset = FONT_STYLE_PRESETS['executive-caps'];
+
+    const cfg: CleanPdfConfig = {
+      pagePreset: 'custom',
+      customWidth: 200,
+      customHeight: 250,
+      customUnit: 'mm',
+      orientation: 'portrait',
+      pageCount: 2,
+      marginPt: 36,
+      backgroundHex: '#fcfaf5',
+      borderStyle: 'double',
+      accentHex: '#1e3a8a',
+      template: 'certificate',
+      fontFamily: preset.family,
+      titleBold: true,
+      titleItalic: false,
+      titleUnderline: true,
+      titleUppercase: true,
+      letterSpacingPt: 1.5,
+      titleSizePt: 24,
+      bodySizePt: 12,
+      inkHex: '#000000',
+      titleAlign: 'center',
+      titleText: 'Certificate of Excellence',
+      subtitleText: 'Awarded to Jordan Ellis',
+      bodyText: 'For building clean local browser tools.',
+      footerText: 'Official Seal · 2026',
+      logo: {
+        name: 'brand-mark.png',
+        bytes: logoPng,
+        mimeType: 'image/png',
+        previewDataUrl: bytesToDataUrl(logoPng, 'image/png'),
+        aspectRatio: 1
+      },
+      logoPosition: 'center',
+      logoWidthPt: 60
+    };
+
+    const built = await buildCleanPdfBaseAndEdits(cfg);
+    expect(built.pageCount).toBe(2);
+    expect(built.widthPt).toBeCloseTo(566.93, 1);
+    expect(built.heightPt).toBeCloseTo(708.66, 1);
+
+    const edits = built.createEditsForPage('page-1');
+    expect(edits.some((e) => e.kind === 'image')).toBe(true);
+    const titleEdit = edits.find((e) => e.kind === 'add-text' && e.text.includes('Certificate'));
+    expect(titleEdit).toBeDefined();
+    if (titleEdit && titleEdit.kind === 'add-text') {
+      expect(titleEdit.underline).toBe(true);
+      expect(titleEdit.uppercase).toBe(true);
+      expect(titleEdit.align).toBe('center');
+      expect(titleEdit.letterSpacingPt).toBe(1.5);
+    }
+
+    const finalBytes = await buildCleanPdfDownloadBytes(cfg);
+    expect(startsWithPdfHeader(finalBytes)).toBe(true);
+    const loaded = await PDFDocument.load(finalBytes, { updateMetadata: false });
+    expect(loaded.getPageCount()).toBe(2);
+    expect(loaded.getPage(0).getSize().width).toBeCloseTo(566.93, 1);
+    expect(loaded.getPage(0).getSize().height).toBeCloseTo(708.66, 1);
   });
 });

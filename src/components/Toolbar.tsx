@@ -1,6 +1,7 @@
 import {
   Download,
   Eraser,
+  FilePlus,
   FilePlus2,
   FolderOpen,
   ImagePlus,
@@ -33,6 +34,7 @@ interface ToolbarProps {
   zoom: number;
   onZoomChange: (zoom: number) => void;
   onOpenPdfClick: () => void;
+  onOpenCleanPdf: () => void;
   onOpenImageToPdf: () => void;
   onMergePdfClick: () => void;
   onOpenSample: () => void;
@@ -62,6 +64,7 @@ export function Toolbar({
   zoom,
   onZoomChange,
   onOpenPdfClick,
+  onOpenCleanPdf,
   onOpenImageToPdf,
   onMergePdfClick,
   onOpenSample,
@@ -93,6 +96,17 @@ export function Toolbar({
         <button type="button" className="btn" onClick={onOpenPdfClick} title="Open local PDF">
           <FolderOpen size={14} />
           <span>Open</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn"
+          onClick={onOpenCleanPdf}
+          title="Create a new clean PDF with custom size, logo, frames, and font styles"
+        >
+          <FilePlus size={14} />
+          <span className="toolbar-label-full">Clean PDF</span>
+          <span className="toolbar-label-compact">New</span>
         </button>
 
         <button

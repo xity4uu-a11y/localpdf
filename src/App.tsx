@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CleanPdfModal, type CleanPdfOpenPayload } from './components/CleanPdfModal';
 import { ImageToPdfModal } from './components/ImageToPdfModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PageSidebar } from './components/PageSidebar';
@@ -65,6 +66,7 @@ export default function App() {
   const [stampOpen, setStampOpen] = useState(false);
   const [editingStampId, setEditingStampId] = useState<string | null>(null);
   const [imageToPdfOpen, setImageToPdfOpen] = useState(false);
+  const [cleanPdfOpen, setCleanPdfOpen] = useState(false);
   const [pendingConverterFiles, setPendingConverterFiles] = useState<File[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [pageEnhancements, setPageEnhancements] = useState<Record<string, PageEnhanceSettings>>({});
@@ -245,6 +247,52 @@ export default function App() {
     const bytes = await createSamplePdf();
     await loadNewPdfBytes(bytes, 'northwind-invoice-resume-sample.pdf');
   }, [loadNewPdfBytes]);
+
+  const handleOpenCleanPdf = useCallback(
+    async (payload: CleanPdfOpenPayload) => {
+      try {
+        const proxy = await loadPdfProxy(payload.basePdfBytes);
+        const srcId = makeId('src');
+        const newSrc: SourceDocument = {
+          id: srcId,
+          name: payload.fileName,
+          bytes: payload.basePdfBytes.slice(),
+          pageCount: proxy.numPages
+        };
+        const pages: PagePlanItem[] = Array.from({ length: proxy.numPages }, (_, i) => ({
+          id: makeId('page'),
+          sourceDocId: srcId,
+          sourcePageIndex: i,
+          rotationDelta: 0
+        }));
+
+        const initialEdits = pages[0] ? payload.createEditsForPage(pages[0].id) : [];
+
+        setSources([newSrc]);
+        setPdfProxies(new Map([[srcId, proxy]]));
+        setDocumentName(payload.fileName);
+        setPast([]);
+        setFuture([]);
+        setPresent({ pagePlan: pages, edits: initialEdits });
+        setPageEnhancements({});
+        setOcrLinesByPage({});
+        setNativeLineCounts({});
+        setPendingAutoOcrPageId(null);
+        setTextDefaults(payload.textDefaults);
+        setActivePageId(pages[0]?.id ?? null);
+        setSelectedEditId(initialEdits[0]?.id ?? null);
+        setTool('select');
+        showToast(
+          `Created clean PDF "${payload.fileName}" (${proxy.numPages} page${proxy.numPages === 1 ? '' : 's'}) — drag logo or double-click text to edit`
+        );
+      } catch (err) {
+        showToast(
+          `Could not create clean PDF: ${err instanceof Error ? err.message : 'unexpected error'}`
+        );
+      }
+    },
+    [showToast]
+  );
 
   const handleDropPdfFile = useCallback(
     async (file: File) => {
@@ -972,10 +1020,10 @@ export default function App() {
         setTool('add-text');
       } else if (e.key.toLowerCase() === 'w') {
         setTool('whiteout');
-      } else if (e.key.toLowerCase() === 'm' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen) {
+      } else if (e.key.toLowerCase() === 'm' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen) {
         setEditingStampId(null);
         setStampOpen(true);
-      } else if (e.key.toLowerCase() === 's' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen) {
+      } else if (e.key.toLowerCase() === 's' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen) {
         setEditingSignatureId(null);
         setSignatureOpen(true);
       }
@@ -991,7 +1039,8 @@ export default function App() {
     present.pagePlan.length,
     stampOpen,
     signatureOpen,
-    imageToPdfOpen
+    imageToPdfOpen,
+    cleanPdfOpen
   ]);
 
   const hasDocument = present.pagePlan.length > 0;
@@ -1090,6 +1139,7 @@ export default function App() {
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenPdfClick={() => openFileInputRef.current?.click()}
+        onOpenCleanPdf={() => setCleanPdfOpen(true)}
         onOpenImageToPdf={() => setImageToPdfOpen(true)}
         onMergePdfClick={() => mergeFileInputRef.current?.click()}
         onOpenSample={handleOpenSample}
@@ -1132,6 +1182,7 @@ export default function App() {
           onInsertBlankPage={handleInsertBlankPage}
           onMergePdfClick={() => mergeFileInputRef.current?.click()}
           onOpenImageToPdf={() => setImageToPdfOpen(true)}
+          onOpenCleanPdf={() => setCleanPdfOpen(true)}
         />
 
         <PdfWorkspace
@@ -1160,6 +1211,7 @@ export default function App() {
           onCanvasAddText={handleCanvasAddText}
           onCanvasAddWhiteout={handleCanvasAddWhiteout}
           onOpenPdfClick={() => openFileInputRef.current?.click()}
+          onOpenCleanPdf={() => setCleanPdfOpen(true)}
           onOpenImageToPdf={() => setImageToPdfOpen(true)}
           onOpenSample={handleOpenSample}
           onDropPdfFile={handleDropPdfFile}
@@ -1208,6 +1260,15 @@ export default function App() {
           onTriggerPresetAction={handleTriggerPresetAction}
         />
       </div>
+
+      <CleanPdfModal
+        isOpen={cleanPdfOpen}
+        hasOpenDocument={hasDocument}
+        onClose={() => setCleanPdfOpen(false)}
+        onOpenCleanPdf={handleOpenCleanPdf}
+        onAppendCleanPdf={mergePdfBytes}
+        onNotify={showToast}
+      />
 
       <ImageToPdfModal
         isOpen={imageToPdfOpen}

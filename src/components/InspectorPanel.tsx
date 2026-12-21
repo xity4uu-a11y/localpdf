@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   Italic,
   Layers,
@@ -10,8 +13,10 @@ import {
   Sparkles,
   Stamp,
   Trash2,
+  Underline,
   Upload
 } from 'lucide-react';
+import { FONT_STYLE_PRESETS, type FontStylePresetKey } from '../lib/cleanPdfBuilder';
 import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
 import { BUNDLED_PLUGINS } from '../lib/presets';
 import { STAMP_PRESETS } from './StampModal';
@@ -209,6 +214,43 @@ export function InspectorPanel({
                   </div>
 
                   <div className="field-group">
+                    <span className="field-label">Quick Font Style</span>
+                    <div className="inspector-chip-wrap">
+                      {(['modern-sans', 'classic-serif', 'executive-caps', 'editorial-italic', 'technical-mono'] as FontStylePresetKey[]).map(
+                        (presetKey) => {
+                          const p = FONT_STYLE_PRESETS[presetKey];
+                          return (
+                            <button
+                              key={presetKey}
+                              type="button"
+                              className="preset-action-btn"
+                              style={{ fontSize: 10.5 }}
+                              onClick={() =>
+                                onUpdateEdit(selectedEdit.id, (prev) =>
+                                  prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                    ? {
+                                        ...prev,
+                                        fontFamily: p.family,
+                                        bold: p.bold,
+                                        italic: p.italic,
+                                        underline: p.underline,
+                                        uppercase: p.uppercase,
+                                        letterSpacingPt: p.letterSpacingPt,
+                                        colorHex: p.inkHex
+                                      }
+                                    : prev
+                                )
+                              }
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="field-group">
                     <label className="field-label" htmlFor="inspector-font-family">
                       Font Family
                     </label>
@@ -255,7 +297,7 @@ export function InspectorPanel({
 
                     <div className="field-group">
                       <span className="field-label">Style</span>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 4 }}>
                         <button
                           type="button"
                           className={`btn btn-icon ${selectedEdit.bold ? 'btn-primary' : ''}`}
@@ -286,7 +328,113 @@ export function InspectorPanel({
                         >
                           <Italic size={13} />
                         </button>
+                        <button
+                          type="button"
+                          className={`btn btn-icon ${selectedEdit.underline ? 'btn-primary' : ''}`}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, underline: !prev.underline }
+                                : prev
+                            )
+                          }
+                          title="Underline"
+                          aria-label="Toggle underline"
+                        >
+                          <Underline size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${selectedEdit.uppercase ? 'btn-primary' : ''}`}
+                          style={{ height: 30, padding: '0 6px', fontSize: 10.5, fontWeight: 700 }}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, uppercase: !prev.uppercase }
+                                : prev
+                            )
+                          }
+                          title="Uppercase (ALL CAPS)"
+                          aria-label="Toggle uppercase"
+                        >
+                          AA
+                        </button>
                       </div>
+                    </div>
+                  </div>
+
+                  <div className="field-row">
+                    <div className="field-group">
+                      <span className="field-label">Alignment</span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          className={`btn btn-icon ${(selectedEdit.align ?? 'left') === 'left' ? 'btn-primary' : ''}`}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, align: 'left' }
+                                : prev
+                            )
+                          }
+                          title="Align Left"
+                          aria-label="Align Left"
+                        >
+                          <AlignLeft size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-icon ${selectedEdit.align === 'center' ? 'btn-primary' : ''}`}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, align: 'center' }
+                                : prev
+                            )
+                          }
+                          title="Align Center"
+                          aria-label="Align Center"
+                        >
+                          <AlignCenter size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-icon ${selectedEdit.align === 'right' ? 'btn-primary' : ''}`}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, align: 'right' }
+                                : prev
+                            )
+                          }
+                          title="Align Right"
+                          aria-label="Align Right"
+                        >
+                          <AlignRight size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="inspector-tracking">
+                        Tracking (pt)
+                      </label>
+                      <input
+                        id="inspector-tracking"
+                        type="number"
+                        className="input"
+                        min={0}
+                        max={6}
+                        step={0.2}
+                        value={selectedEdit.letterSpacingPt ?? 0}
+                        onChange={(e) =>
+                          onUpdateEdit(selectedEdit.id, (prev) =>
+                            prev.kind === 'replace-text' || prev.kind === 'add-text'
+                              ? { ...prev, letterSpacingPt: Math.max(0, Math.min(6, Number(e.target.value) || 0)) }
+                              : prev
+                          )
+                        }
+                      />
                     </div>
                   </div>
 
