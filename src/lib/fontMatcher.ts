@@ -468,6 +468,96 @@ export function estimateInkAndBackgroundFromPixels(
 }
 
 /**
+ * Refines a sampled ink color from raster/scanned text so faded dark-gray
+ * JPEG compression (#3f3f3f..#5f5f5f) snaps smoothly to crisp print-quality
+ * black/charcoal ink, while colored text (navy, crimson, emerald) stays vibrant.
+ */
+export function enrichCrispInkHex(rawHex: string, bgHex = '#ffffff'): string {
+  const norm = normalizeHexColor(rawHex, '#111111');
+  const r = parseInt(norm.slice(1, 3), 16);
+  const g = parseInt(norm.slice(3, 5), 16);
+  const b = parseInt(norm.slice(5, 7), 16);
+
+  const bgNorm = normalizeHexColor(bgHex, '#ffffff');
+  const bgLuma =
+    0.299 * parseInt(bgNorm.slice(1, 3), 16) +
+    0.587 * parseInt(bgNorm.slice(3, 5), 16) +
+    0.114 * parseInt(bgNorm.slice(5, 7), 16);
+
+  // If on a dark background, keep light text bright and clean
+  if (bgLuma < 120) {
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (luma > 185) return '#ffffff';
+    return norm;
+  }
+
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+  // Neutral dark/medium-gray ink on white paper -> crisp deep print black
+  if (sat < 0.2 && luma < 128) {
+    if (luma <= 78) return '#000000';
+    const deepened = Math.max(8, Math.round((luma - 55) * 0.48));
+    return rgb255ToHex(deepened, deepened, deepened);
+  }
+
+  // Colored text (e.g. navy blue header, red stamp text) -> deepen slightly so it never looks washed out
+  if (sat >= 0.2 && luma < 175) {
+    const factor = 0.86;
+    return rgb255ToHex(r * factor, g * factor, b * factor);
+  }
+
+  return norm;
+}
+
+/**
+ * Estimates whether raster glyph strokes inside a bounding box are Bold
+ * based on high-contrast ink pixel coverage ratio.
+ */
+export function estimateBoldFromPixels(
+  data: Uint8ClampedArray,
+  bufferWidth: number,
+  bufferHeight: number,
+  rect: PixelRect,
+  bgHex: string
+): boolean {
+  if (bufferWidth <= 0 || bufferHeight <= 0 || data.length < bufferWidth * bufferHeight * 4) {
+    return false;
+  }
+
+  const x0 = Math.max(0, Math.min(bufferWidth - 1, Math.floor(rect.x)));
+  const y0 = Math.max(0, Math.min(bufferHeight - 1, Math.floor(rect.y)));
+  const x1 = Math.max(x0 + 1, Math.min(bufferWidth, Math.ceil(rect.x + rect.width)));
+  const y1 = Math.max(y0 + 1, Math.min(bufferHeight, Math.ceil(rect.y + rect.height)));
+
+  const bgNorm = normalizeHexColor(bgHex, '#ffffff');
+  const bgR = parseInt(bgNorm.slice(1, 3), 16);
+  const bgG = parseInt(bgNorm.slice(3, 5), 16);
+  const bgB = parseInt(bgNorm.slice(5, 7), 16);
+
+  let total = 0;
+  let strongInk = 0;
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      total += 1;
+      const idx = (y * bufferWidth + x) * 4;
+      const dr = data[idx] - bgR;
+      const dg = data[idx + 1] - bgG;
+      const db = data[idx + 2] - bgB;
+      if (dr * dr + dg * dg + db * db >= 58 * 58) {
+        strongInk += 1;
+      }
+    }
+  }
+
+  if (total < 16) return false;
+  const ratio = strongInk / total;
+  return ratio >= 0.32;
+}
+
+/**
  * Samples the rendered PDF canvas inside a text bounding box (plus same-row
  * horizontal flanks) to estimate the exact row background color and glyph ink
  * color without bleeding into adjacent table stripes.

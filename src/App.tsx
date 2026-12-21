@@ -2,19 +2,31 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageToPdfModal } from './components/ImageToPdfModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PageSidebar } from './components/PageSidebar';
-import { PdfWorkspace } from './components/PdfWorkspace';
+import { PdfWorkspace, type DragEditRegionPayload } from './components/PdfWorkspace';
 import { SignatureModal, type SignatureResult } from './components/SignatureModal';
 import { StampModal, type StampResult } from './components/StampModal';
 import { Toolbar } from './components/Toolbar';
+import {
+  createEnhanceSettings,
+  ENHANCE_PRESETS,
+  isEnhancementActive
+} from './lib/documentEnhancer';
+import { formatFontDisplayLabel } from './lib/fontMatcher';
 import { normalizeBrowserImageFile } from './lib/imageToPdf';
+import { runLocalOcrOnPdfPage } from './lib/ocrEngine';
 import { applyEditsAndExport } from './lib/pdfEditor';
-import { loadPdfProxy, type LoadedPdfProxy } from './lib/pdfInspector';
+import {
+  loadPdfProxy,
+  renderEnhancedPageToPngBytes,
+  type LoadedPdfProxy
+} from './lib/pdfInspector';
 import { collectPluginFontAliases } from './lib/presets';
 import { bytesToDataUrl, createMinimalSampleLogoPng, createSamplePdf } from './lib/samplePdf';
 import type {
   DocumentEdit,
   EditorSnapshot,
   ExtractedTextLine,
+  PageEnhanceSettings,
   PagePlanItem,
   PluginManifest,
   PluginPresetAction,
@@ -55,6 +67,21 @@ export default function App() {
   const [imageToPdfOpen, setImageToPdfOpen] = useState(false);
   const [pendingConverterFiles, setPendingConverterFiles] = useState<File[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [pageEnhancements, setPageEnhancements] = useState<Record<string, PageEnhanceSettings>>({});
+  const [ocrLinesByPage, setOcrLinesByPage] = useState<Record<string, ExtractedTextLine[]>>({});
+  const [nativeLineCounts, setNativeLineCounts] = useState<Record<string, number>>({});
+  const [ocrState, setOcrState] = useState<{
+    running: boolean;
+    pageId: string | null;
+    status: string;
+    progress: number;
+  }>({ running: false, pageId: null, status: '', progress: 0 });
+  const [pendingAutoOcrPageId, setPendingAutoOcrPageId] = useState<string | null>(null);
+
+  const activeCanvasRef = useRef<{ canvas: HTMLCanvasElement | null; dpr: number }>({
+    canvas: null,
+    dpr: 1
+  });
 
   const [textDefaults, setTextDefaults] = useState<{
     fontFamily: StandardFontFamily;
@@ -130,7 +157,7 @@ export default function App() {
   }, [present]);
 
   const loadNewPdfBytes = useCallback(
-    async (bytes: Uint8Array, name: string) => {
+    async (bytes: Uint8Array, name: string, options?: { autoOcr?: boolean }) => {
       try {
         const proxy = await loadPdfProxy(bytes);
         const srcId = makeId('src');
@@ -153,9 +180,17 @@ export default function App() {
         setPast([]);
         setFuture([]);
         setPresent({ pagePlan: pages, edits: [] });
+        setPageEnhancements({});
+        setOcrLinesByPage({});
+        setNativeLineCounts({});
         setActivePageId(pages[0]?.id ?? null);
         setSelectedEditId(null);
         setTool('edit-text');
+        if (options?.autoOcr && pages[0]) {
+          setPendingAutoOcrPageId(pages[0].id);
+        } else {
+          setPendingAutoOcrPageId(null);
+        }
         showToast(`Loaded "${name}" (${proxy.numPages} page${proxy.numPages === 1 ? '' : 's'}) locally`);
       } catch (err) {
         showToast(
@@ -257,14 +292,14 @@ export default function App() {
   );
 
   const handleClickExtractedLine = useCallback(
-    (line: ExtractedTextLine) => {
-      if (!activePageId) return;
+    (line: ExtractedTextLine): string | null => {
+      if (!activePageId) return null;
       const existing = present.edits.find(
         (e) => e.kind === 'replace-text' && e.pagePlanId === activePageId && e.sourceLineId === line.id
       );
       if (existing) {
         setSelectedEditId(existing.id);
-        return;
+        return existing.id;
       }
 
       const newEdit: DocumentEdit = {
@@ -288,9 +323,9 @@ export default function App() {
         fontSizePt: line.fontSizePt,
         colorHex: line.inkHex,
         backgroundHex: line.bgHex,
-        paddingPt: textDefaults.paddingPt,
+        paddingPt: line.source === 'ocr' ? 1.5 : textDefaults.paddingPt,
         coverOriginal: true,
-        detectedFontLabel: `${line.fontMatch.displayLabel} · ${line.fontSizePt}pt`
+        detectedFontLabel: `${line.source === 'ocr' ? 'OCR · ' : ''}${line.fontMatch.displayLabel} · ${line.fontSizePt}pt`
       };
 
       commitSnapshot((prev) => ({
@@ -298,8 +333,100 @@ export default function App() {
         edits: [...prev.edits, newEdit]
       }));
       setSelectedEditId(newEdit.id);
+      return newEdit.id;
     },
     [activePageId, present.edits, textDefaults.paddingPt, commitSnapshot]
+  );
+
+  const handleDragEditRegion = useCallback(
+    (payload: DragEditRegionPayload): string | null => {
+      if (!activePageId) return null;
+      const fontFamily = textDefaults.fontFamily;
+      const baselineY = Number((payload.patchRect.y + payload.fontSizePt * 0.22).toFixed(2));
+      const newEdit: DocumentEdit = {
+        id: makeId('rep'),
+        kind: 'replace-text',
+        pagePlanId: activePageId,
+        originalText: '',
+        text: '',
+        patchRect: payload.patchRect,
+        pdfX: payload.patchRect.x,
+        baselineY,
+        fontFamily,
+        bold: payload.bold,
+        italic: false,
+        fontSizePt: payload.fontSizePt,
+        colorHex: payload.inkHex,
+        backgroundHex: payload.bgHex,
+        paddingPt: 1,
+        coverOriginal: true,
+        detectedFontLabel: `Manual · ${formatFontDisplayLabel(fontFamily, payload.bold, false)} · ${payload.fontSizePt}pt`
+      };
+
+      commitSnapshot((prev) => ({
+        ...prev,
+        edits: [...prev.edits, newEdit]
+      }));
+      setSelectedEditId(newEdit.id);
+      return newEdit.id;
+    },
+    [activePageId, textDefaults.fontFamily, commitSnapshot]
+  );
+
+  const handleNativeLinesChange = useCallback((pageId: string, count: number) => {
+    setNativeLineCounts((prev) => (prev[pageId] === count ? prev : { ...prev, [pageId]: count }));
+  }, []);
+
+  const handleCanvasReady = useCallback((canvas: HTMLCanvasElement | null, dpr: number) => {
+    activeCanvasRef.current = { canvas, dpr };
+  }, []);
+
+  const handleRunOcrForPage = useCallback(
+    async (targetPage: PagePlanItem | null) => {
+      if (!targetPage || targetPage.isBlank) {
+        showToast('Open a scanned or image PDF page first to run OCR.');
+        return;
+      }
+      const proxy = pdfProxies.get(targetPage.sourceDocId);
+      if (!proxy) return;
+
+      setOcrState({
+        running: true,
+        pageId: targetPage.id,
+        status: 'Preparing local OCR...',
+        progress: 0.05
+      });
+
+      try {
+        const lines = await runLocalOcrOnPdfPage(proxy, targetPage.sourcePageIndex + 1, targetPage.id, {
+          rotationDelta: targetPage.rotationDelta,
+          displayCanvas: activeCanvasRef.current.canvas,
+          displayScale: zoom,
+          displayDpr: activeCanvasRef.current.dpr,
+          onProgress: (u) => {
+            setOcrState((prev) => ({
+              ...prev,
+              status: u.status,
+              progress: u.progress
+            }));
+          }
+        });
+        setOcrLinesByPage((prev) => ({ ...prev, [targetPage.id]: lines }));
+        setTool('edit-text');
+        showToast(
+          lines.length > 0
+            ? `Detected ${lines.length} editable text blocks locally — click any field to edit`
+            : 'No readable text detected — drag over any area in Edit Text mode to edit manually'
+        );
+      } catch (err) {
+        showToast(
+          `Local OCR failed: ${err instanceof Error ? err.message : 'could not initialize browser OCR'}`
+        );
+      } finally {
+        setOcrState({ running: false, pageId: null, status: '', progress: 0 });
+      }
+    },
+    [pdfProxies, zoom, showToast]
   );
 
   const handleCanvasAddText = useCallback(
@@ -770,7 +897,19 @@ export default function App() {
     if (present.pagePlan.length === 0) return;
     setIsExporting(true);
     try {
-      const outputBytes = await applyEditsAndExport(sources, present.pagePlan, present.edits);
+      const outputBytes = await applyEditsAndExport(sources, present.pagePlan, present.edits, {
+        pageEnhancements,
+        renderEnhancedPagePng: async (planItem, settings) => {
+          const proxy = pdfProxies.get(planItem.sourceDocId);
+          if (!proxy) return null;
+          return renderEnhancedPageToPngBytes(
+            proxy,
+            planItem.sourcePageIndex + 1,
+            planItem.rotationDelta,
+            settings
+          );
+        }
+      });
       const copyBuffer = new Uint8Array(outputBytes.byteLength);
       copyBuffer.set(outputBytes);
       const blob = new Blob([copyBuffer.buffer], { type: 'application/pdf' });
@@ -789,7 +928,7 @@ export default function App() {
     } finally {
       setIsExporting(false);
     }
-  }, [sources, present.pagePlan, present.edits, documentName, showToast]);
+  }, [sources, pdfProxies, pageEnhancements, present.pagePlan, present.edits, documentName, showToast]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -859,6 +998,65 @@ export default function App() {
   const activePageIndex = present.pagePlan.findIndex((p) => p.id === activePageId);
   const activePage = activePageIndex >= 0 ? present.pagePlan[activePageIndex] : null;
   const activeProxy = activePage ? pdfProxies.get(activePage.sourceDocId) : undefined;
+  const activePageEnhance = useMemo<PageEnhanceSettings>(
+    () => (activePage && pageEnhancements[activePage.id]) || createEnhanceSettings('original'),
+    [activePage, pageEnhancements]
+  );
+  const activeOcrLines = activePage ? ocrLinesByPage[activePage.id] : undefined;
+  const activeNativeCount = activePage ? nativeLineCounts[activePage.id] ?? 0 : 0;
+  const activeDetectedCount =
+    activeOcrLines && activeOcrLines.length > 0 ? activeOcrLines.length : activeNativeCount;
+  const activeDetectedSource: 'pdf' | 'ocr' | 'none' =
+    activeOcrLines && activeOcrLines.length > 0
+      ? 'ocr'
+      : activeNativeCount > 0
+        ? 'pdf'
+        : 'none';
+
+  // Auto-trigger local OCR after opening an image-converted PDF with Auto-OCR enabled
+  useEffect(() => {
+    if (!pendingAutoOcrPageId || !activePage || activePage.id !== pendingAutoOcrPageId) return;
+    if (!activeProxy || ocrState.running) return;
+    const target = activePage;
+    const timer = window.setTimeout(() => {
+      setPendingAutoOcrPageId((cur) => (cur === target.id ? null : cur));
+      void handleRunOcrForPage(target);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [pendingAutoOcrPageId, activePage, activeProxy, ocrState.running, handleRunOcrForPage]);
+
+  const handleUpdatePageEnhance = useCallback(
+    (next: PageEnhanceSettings) => {
+      if (!activePageId) return;
+      setPageEnhancements((prev) => ({ ...prev, [activePageId]: next }));
+    },
+    [activePageId]
+  );
+
+  const handleToggleQuickEnhance = useCallback(() => {
+    if (!activePageId) return;
+    const currentlyActive = isEnhancementActive(pageEnhancements[activePageId]);
+    const next = currentlyActive
+      ? createEnhanceSettings('original')
+      : createEnhanceSettings('crisp-document');
+    setPageEnhancements((prev) => ({ ...prev, [activePageId]: next }));
+    showToast(
+      currentlyActive
+        ? 'Reset page graphics to Original'
+        : `HD Enhance ON (${ENHANCE_PRESETS['crisp-document'].label}) — sharp text, clean white paper & rich colors`
+    );
+  }, [activePageId, pageEnhancements, showToast]);
+
+  const handleApplyEnhanceToAllPages = useCallback(() => {
+    if (!activePageId) return;
+    const current = pageEnhancements[activePageId] ?? createEnhanceSettings('original');
+    const nextMap: Record<string, PageEnhanceSettings> = {};
+    for (const p of present.pagePlan) {
+      nextMap[p.id] = { ...current };
+    }
+    setPageEnhancements(nextMap);
+    showToast(`Applied "${ENHANCE_PRESETS[current.preset].shortLabel}" graphics to all ${present.pagePlan.length} pages`);
+  }, [activePageId, pageEnhancements, present.pagePlan, showToast]);
   const activePageEdits = useMemo(
     () => (activePage ? present.edits.filter((e) => e.pagePlanId === activePage.id) : []),
     [activePage, present.edits]
@@ -907,6 +1105,11 @@ export default function App() {
           setEditingSignatureId(null);
           setSignatureOpen(true);
         }}
+        onRunOcr={() => void handleRunOcrForPage(activePage)}
+        isOcrRunning={ocrState.running}
+        ocrProgress={ocrState.progress}
+        isPageEnhanced={isEnhancementActive(activePageEnhance)}
+        onToggleQuickEnhance={handleToggleQuickEnhance}
         onDownloadPdf={handleDownloadPdf}
         isExporting={isExporting}
         theme={theme}
@@ -941,9 +1144,19 @@ export default function App() {
           edits={present.edits}
           selectedEditId={selectedEditId}
           fontAliases={fontAliases}
+          enhanceSettings={activePageEnhance}
+          ocrLines={activeOcrLines}
+          isOcrRunning={ocrState.running && ocrState.pageId === activePage?.id}
+          ocrStatus={ocrState.status}
+          ocrProgress={ocrState.progress}
+          onNativeLinesChange={handleNativeLinesChange}
+          onCanvasReady={handleCanvasReady}
+          onRunOcr={() => void handleRunOcrForPage(activePage)}
+          onQuickEnhance={handleToggleQuickEnhance}
           onSelectEdit={setSelectedEditId}
           onUpdateEdit={handleUpdateEdit}
           onClickExtractedLine={handleClickExtractedLine}
+          onDragEditRegion={handleDragEditRegion}
           onCanvasAddText={handleCanvasAddText}
           onCanvasAddWhiteout={handleCanvasAddWhiteout}
           onOpenPdfClick={() => openFileInputRef.current?.click()}
@@ -963,8 +1176,15 @@ export default function App() {
 
         <InspectorPanel
           hasDocument={hasDocument}
+          totalPages={present.pagePlan.length}
           pageEdits={activePageEdits}
           selectedEdit={selectedEdit}
+          activePageEnhance={activePageEnhance}
+          detectedTextCount={activeDetectedCount}
+          detectedTextSource={activeDetectedSource}
+          isOcrRunning={ocrState.running}
+          ocrStatus={ocrState.status}
+          ocrProgress={ocrState.progress}
           onSelectEdit={setSelectedEditId}
           onUpdateEdit={(id, updater) => handleUpdateEdit(id, updater, true)}
           onDeleteEdit={handleDeleteEdit}
@@ -981,6 +1201,9 @@ export default function App() {
             setEditingSignatureId(id);
             setSignatureOpen(true);
           }}
+          onUpdatePageEnhance={handleUpdatePageEnhance}
+          onApplyEnhanceToAllPages={handleApplyEnhanceToAllPages}
+          onRunOcr={() => void handleRunOcrForPage(activePage)}
           onApplyPluginDefaults={handleApplyPluginDefaults}
           onTriggerPresetAction={handleTriggerPresetAction}
         />

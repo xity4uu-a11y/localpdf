@@ -64,6 +64,17 @@ export interface ExtractedTextRun {
   fontMatch: FontMatch;
 }
 
+export type EnhancePreset = 'original' | 'crisp-document' | 'ultra-print' | 'vivid-color';
+
+export interface PageEnhanceSettings {
+  preset: EnhancePreset;
+  sharpness: number;
+  inkDepth: number;
+  paperClean: number;
+  vibrance: number;
+  upscale2x: boolean;
+}
+
 export interface ExtractedTextLine {
   id: string;
   pagePlanId: string;
@@ -77,6 +88,8 @@ export interface ExtractedTextLine {
   fontMatch: FontMatch;
   inkHex: string;
   bgHex: string;
+  source?: 'pdf' | 'ocr';
+  confidence?: number;
 }
 
 export interface ReplaceTextEdit {

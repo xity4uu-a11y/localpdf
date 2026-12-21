@@ -1,19 +1,50 @@
 import { useState } from 'react';
-import { Bold, Italic, PenTool, RefreshCw, Stamp, Trash2, Upload } from 'lucide-react';
+import {
+  Bold,
+  Italic,
+  Layers,
+  PenTool,
+  RefreshCw,
+  RotateCcw,
+  ScanText,
+  Sparkles,
+  Stamp,
+  Trash2,
+  Upload
+} from 'lucide-react';
+import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
 import { BUNDLED_PLUGINS } from '../lib/presets';
 import { STAMP_PRESETS } from './StampModal';
 import type {
   DocumentEdit,
+  EnhancePreset,
+  PageEnhanceSettings,
   PluginManifest,
   PluginPresetAction,
   StampStyle,
   StandardFontFamily
 } from '../lib/types';
 
+const CRISP_INK_SWATCHES = [
+  { hex: '#000000', label: 'Pure Print Black' },
+  { hex: '#111827', label: 'Deep Ink Charcoal' },
+  { hex: '#1e3a8a', label: 'Official Navy' },
+  { hex: '#b91c1c', label: 'Crimson Red' },
+  { hex: '#15803d', label: 'Forest Green' },
+  { hex: '#ffffff', label: 'Crisp White' }
+];
+
 interface InspectorPanelProps {
   hasDocument: boolean;
+  totalPages: number;
   pageEdits: DocumentEdit[];
   selectedEdit: DocumentEdit | null;
+  activePageEnhance: PageEnhanceSettings;
+  detectedTextCount: number;
+  detectedTextSource: 'pdf' | 'ocr' | 'none';
+  isOcrRunning: boolean;
+  ocrStatus: string;
+  ocrProgress: number;
   onSelectEdit: (editId: string | null) => void;
   onUpdateEdit: (editId: string, updater: (edit: DocumentEdit) => DocumentEdit) => void;
   onDeleteEdit: (editId: string) => void;
@@ -21,6 +52,9 @@ interface InspectorPanelProps {
   onSwapWithDemoLogo: (editId: string) => void;
   onEditStamp: (editId: string) => void;
   onEditSignature: (editId: string) => void;
+  onUpdatePageEnhance: (next: PageEnhanceSettings) => void;
+  onApplyEnhanceToAllPages: () => void;
+  onRunOcr: () => void;
   onApplyPluginDefaults: (plugin: PluginManifest) => void;
   onTriggerPresetAction: (plugin: PluginManifest, action: PluginPresetAction) => void;
 }
@@ -63,8 +97,15 @@ function summarizeEdit(edit: DocumentEdit): { label: string; kindTag: string } {
 
 export function InspectorPanel({
   hasDocument,
+  totalPages,
   pageEdits,
   selectedEdit,
+  activePageEnhance,
+  detectedTextCount,
+  detectedTextSource,
+  isOcrRunning,
+  ocrStatus,
+  ocrProgress,
   onSelectEdit,
   onUpdateEdit,
   onDeleteEdit,
@@ -72,10 +113,14 @@ export function InspectorPanel({
   onSwapWithDemoLogo,
   onEditStamp,
   onEditSignature,
+  onUpdatePageEnhance,
+  onApplyEnhanceToAllPages,
+  onRunOcr,
   onApplyPluginDefaults,
   onTriggerPresetAction
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<'inspector' | 'presets'>('inspector');
+  const enhancedActive = isEnhancementActive(activePageEnhance);
 
   return (
     <aside className="inspector" aria-label="Properties and presets">
@@ -246,9 +291,25 @@ export function InspectorPanel({
                   </div>
 
                   <div className="field-group">
-                    <label className="field-label" htmlFor="inspector-ink-hex">
-                      Ink Color
-                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <label className="field-label" htmlFor="inspector-ink-hex">
+                        Ink Color
+                      </label>
+                      <button
+                        type="button"
+                        className="mini-text-btn"
+                        onClick={() =>
+                          onUpdateEdit(selectedEdit.id, (prev) =>
+                            prev.kind === 'replace-text' || prev.kind === 'add-text'
+                              ? { ...prev, colorHex: '#000000' }
+                              : prev
+                          )
+                        }
+                        title="Snap to crisp jet-black print ink (#000000)"
+                      >
+                        Crisp Black
+                      </button>
+                    </div>
                     <div className="color-input-row">
                       <input
                         type="color"
@@ -275,6 +336,25 @@ export function InspectorPanel({
                           )
                         }
                       />
+                    </div>
+                    <div className="ink-swatch-row">
+                      {CRISP_INK_SWATCHES.map((swatch) => (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          className={`ink-dot ${selectedEdit.colorHex.toLowerCase() === swatch.hex ? 'active' : ''}`}
+                          style={{ background: swatch.hex }}
+                          title={`${swatch.label} (${swatch.hex})`}
+                          aria-label={swatch.label}
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, colorHex: swatch.hex }
+                                : prev
+                            )
+                          }
+                        />
+                      ))}
                     </div>
                   </div>
 
@@ -1075,14 +1155,207 @@ export function InspectorPanel({
               )}
             </div>
           ) : (
-            <div className="section-card">
-              <p className="section-title">Quick Guide</p>
-              <p className="preset-desc">
-                Click any text on the page to edit it in the matched font, place editable stamps or
-                signatures (double-click to modify or delete anytime), or convert JPG/PNG images to
-                PDF.
-              </p>
-            </div>
+            <>
+              <div className="section-card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <p className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Sparkles size={13} />
+                    <span>Page Graphics &amp; HD Enhance</span>
+                  </p>
+                  {enhancedActive && (
+                    <button
+                      type="button"
+                      className="mini-text-btn"
+                      onClick={() => onUpdatePageEnhance({ ...ENHANCE_PRESETS.original.settings })}
+                      title="Reset page graphics to original"
+                    >
+                      <RotateCcw size={10} />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="enhance-preset-grid">
+                  {(['original', 'crisp-document', 'ultra-print', 'vivid-color'] as EnhancePreset[]).map(
+                    (presetKey) => {
+                      const preset = ENHANCE_PRESETS[presetKey];
+                      const active = activePageEnhance.preset === presetKey;
+                      return (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          className={`enhance-chip ${active ? 'active' : ''}`}
+                          onClick={() => onUpdatePageEnhance({ ...preset.settings })}
+                          title={preset.description}
+                        >
+                          {preset.shortLabel}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+
+                <p className="preset-desc">
+                  {ENHANCE_PRESETS[activePageEnhance.preset]?.description}
+                </p>
+
+                {enhancedActive && (
+                  <>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="enh-sharp">
+                        <span>Text &amp; Edge Sharpness</span>
+                        <span style={{ fontFamily: 'var(--font-mono)' }}>{activePageEnhance.sharpness}%</span>
+                      </label>
+                      <input
+                        id="enh-sharp"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={activePageEnhance.sharpness}
+                        onChange={(e) =>
+                          onUpdatePageEnhance({
+                            ...activePageEnhance,
+                            sharpness: Number(e.target.value)
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="enh-ink">
+                        <span>Deep Ink &amp; Contrast</span>
+                        <span style={{ fontFamily: 'var(--font-mono)' }}>{activePageEnhance.inkDepth}%</span>
+                      </label>
+                      <input
+                        id="enh-ink"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={activePageEnhance.inkDepth}
+                        onChange={(e) =>
+                          onUpdatePageEnhance({
+                            ...activePageEnhance,
+                            inkDepth: Number(e.target.value)
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="enh-paper">
+                        <span>Clean White Paper</span>
+                        <span style={{ fontFamily: 'var(--font-mono)' }}>{activePageEnhance.paperClean}%</span>
+                      </label>
+                      <input
+                        id="enh-paper"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={activePageEnhance.paperClean}
+                        onChange={(e) =>
+                          onUpdatePageEnhance({
+                            ...activePageEnhance,
+                            paperClean: Number(e.target.value)
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="enh-vib">
+                        <span>Logo &amp; Color Richness</span>
+                        <span style={{ fontFamily: 'var(--font-mono)' }}>{activePageEnhance.vibrance}%</span>
+                      </label>
+                      <input
+                        id="enh-vib"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={activePageEnhance.vibrance}
+                        onChange={(e) =>
+                          onUpdatePageEnhance({
+                            ...activePageEnhance,
+                            vibrance: Number(e.target.value)
+                          })
+                        }
+                      />
+                    </div>
+
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={activePageEnhance.upscale2x}
+                        onChange={(e) =>
+                          onUpdatePageEnhance({
+                            ...activePageEnhance,
+                            upscale2x: e.target.checked
+                          })
+                        }
+                      />
+                      <span>Export at Print-Grade 2x HD PNG</span>
+                    </label>
+
+                    {totalPages > 1 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ width: '100%' }}
+                        onClick={onApplyEnhanceToAllPages}
+                      >
+                        <Layers size={13} />
+                        <span>Apply HD Settings to All {totalPages} Pages</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="section-card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <p className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <ScanText size={13} />
+                    <span>Scanned / Image Text Editing</span>
+                  </p>
+                  <span className="preset-cat">
+                    {detectedTextCount > 0
+                      ? `${detectedTextCount} ${detectedTextSource === 'ocr' ? 'OCR' : 'PDF'}`
+                      : 'Image'}
+                  </span>
+                </div>
+
+                <p className="preset-desc">
+                  {detectedTextCount > 0
+                    ? 'Click any highlighted text box on the page to edit with matched font & deep crisp ink, or drag in Edit Text mode over any custom area.'
+                    : 'This page is an image or scan (0 native text blocks). Run Local OCR to make every word clickable, or drag a box in Edit Text mode over any field.'}
+                </p>
+
+                <button
+                  type="button"
+                  className={`btn ${detectedTextCount === 0 ? 'btn-primary' : ''}`}
+                  style={{ width: '100%' }}
+                  disabled={isOcrRunning}
+                  onClick={onRunOcr}
+                >
+                  <ScanText size={13} />
+                  <span>
+                    {isOcrRunning
+                      ? `${ocrStatus} (${Math.round(ocrProgress * 100)}%)`
+                      : detectedTextSource === 'ocr'
+                        ? 'Re-Scan Page Text (Local OCR)'
+                        : 'Scan Text on Page (Local OCR)'}
+                  </span>
+                </button>
+
+                {isOcrRunning && (
+                  <div className="ocr-progress-track">
+                    <div
+                      className="ocr-progress-fill"
+                      style={{ width: `${Math.max(8, Math.round(ocrProgress * 100))}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           {hasDocument && (

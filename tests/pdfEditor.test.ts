@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
   detectFontMatch,
+  enrichCrispInkHex,
+  estimateBoldFromPixels,
   estimateInkAndBackgroundFromPixels,
   getCssFontStyle,
   getStandardFontKey,
@@ -10,6 +12,12 @@ import {
   rgb01ToHex,
   stripSubsetPrefix
 } from '../src/lib/fontMatcher';
+import {
+  createEnhanceSettings,
+  enhanceImageDataPixels,
+  isEnhancementActive
+} from '../src/lib/documentEnhancer';
+import { groupOcrWordsIntoPhrases } from '../src/lib/ocrEngine';
 import {
   buildPdfFromImages,
   computePageAndImagePlacement,
@@ -701,5 +709,157 @@ describe('stamps & upgraded signatures — vector, image & coverUnderlying expor
 
     const reloaded = await PDFDocument.load(outBytes, { updateMetadata: false });
     expect(reloaded.getPageCount()).toBe(1);
+  });
+});
+
+describe('documentEnhancer — HD print graphics, paper clean, ink depth & color preservation', () => {
+  it('lifts dull off-white scan paper to pure white, deepens faded gray text, and preserves vibrant colored logos', () => {
+    const w = 12;
+    const h = 12;
+    const data = new Uint8ClampedArray(w * h * 4);
+
+    // Fill entire scan with dull yellowish-gray paper (#e5e3dc = 229, 227, 220)
+    for (let i = 0; i < w * h; i += 1) {
+      data[i * 4] = 229;
+      data[i * 4 + 1] = 227;
+      data[i * 4 + 2] = 220;
+      data[i * 4 + 3] = 255;
+    }
+
+    // Paint dull gray scanned text pixel at (3,3) (#585858 = 88, 88, 88)
+    const textIdx = (3 * w + 3) * 4;
+    data[textIdx] = 88;
+    data[textIdx + 1] = 88;
+    data[textIdx + 2] = 88;
+
+    // Paint colored blue college crest pixel at (8,8) (#2b6cb0 = 43, 108, 176)
+    const logoIdx = (8 * w + 8) * 4;
+    data[logoIdx] = 43;
+    data[logoIdx + 1] = 108;
+    data[logoIdx + 2] = 176;
+
+    const settings = createEnhanceSettings('crisp-document');
+    expect(isEnhancementActive(settings)).toBe(true);
+    enhanceImageDataPixels(data, w, h, settings);
+
+    // Corner paper background lifted cleanly to pure crisp white
+    expect(data[0]).toBeGreaterThanOrEqual(250);
+    expect(data[1]).toBeGreaterThanOrEqual(250);
+    expect(data[2]).toBeGreaterThanOrEqual(250);
+
+    // Faded gray text deepened dramatically toward crisp print black
+    expect(data[textIdx]).toBeLessThan(35);
+    expect(data[textIdx + 1]).toBeLessThan(35);
+    expect(data[textIdx + 2]).toBeLessThan(35);
+
+    // Colored blue logo preserved (blue channel remains strongly dominant over red)
+    expect(data[logoIdx + 2]).toBeGreaterThan(data[logoIdx] + 70);
+  });
+
+  it('leaves original preset pixels completely untouched', () => {
+    const raw = new Uint8ClampedArray([220, 218, 210, 255, 90, 90, 90, 255, 220, 218, 210, 255, 90, 90, 90, 255]);
+    const copy = raw.slice();
+    const orig = createEnhanceSettings('original');
+    expect(isEnhancementActive(orig)).toBe(false);
+    enhanceImageDataPixels(raw, 2, 2, orig);
+    expect(Array.from(raw)).toEqual(Array.from(copy));
+  });
+});
+
+describe('ocrEngine & crisp ink enrichment — multi-column vouchers & bold detection', () => {
+  it('separates 3-column voucher fields and isolates form labels from editable placeholders', () => {
+    const phrases = groupOcrWordsIntoPhrases([
+      // Column 1
+      { text: 'Student', confidence: 94, x0: 40, y0: 100, x1: 110, y1: 120 },
+      { text: 'Name:-', confidence: 92, x0: 116, y0: 100, x1: 180, y1: 120 },
+      { text: '«Name»', confidence: 90, x0: 192, y0: 100, x1: 270, y1: 120 },
+      // Column 2 (wide gap across column divider)
+      { text: 'Student', confidence: 94, x0: 440, y0: 100, x1: 510, y1: 120 },
+      { text: 'Name:-', confidence: 91, x0: 516, y0: 100, x1: 580, y1: 120 },
+      { text: '«Name»', confidence: 90, x0: 592, y0: 100, x1: 670, y1: 120 },
+      // Low-confidence stray border speck should be discarded
+      { text: '|', confidence: 12, x0: 350, y0: 100, x1: 353, y1: 120 }
+    ]);
+
+    expect(phrases.map((p) => p.text)).toEqual([
+      'Student Name:-',
+      '«Name»',
+      'Student Name:-',
+      '«Name»'
+    ]);
+  });
+
+  it('enriches dull scanned dark-gray ink to crisp print black while preserving colors and estimates bold density', () => {
+    expect(enrichCrispInkHex('#424242', '#ffffff')).toBe('#000000');
+    expect(enrichCrispInkHex('#646464', '#ffffff')).toBe('#161616');
+    // Colored blue ink stays blue (deepened slightly, not desaturated to black)
+    const blue = enrichCrispInkHex('#2563eb', '#ffffff');
+    expect(parseInt(blue.slice(5, 7), 16)).toBeGreaterThan(parseInt(blue.slice(1, 3), 16) + 80);
+
+    // Bold vs regular pixel fill ratio
+    const w = 20;
+    const h = 10;
+    const boldBuf = new Uint8ClampedArray(w * h * 4).fill(255);
+    for (let y = 1; y < 9; y += 1) {
+      for (let x = 2; x < 14; x += 1) {
+        const idx = (y * w + x) * 4;
+        boldBuf[idx] = 10;
+        boldBuf[idx + 1] = 10;
+        boldBuf[idx + 2] = 10;
+      }
+    }
+    expect(estimateBoldFromPixels(boldBuf, w, h, { x: 0, y: 0, width: w, height: h }, '#ffffff')).toBe(true);
+
+    const lightBuf = new Uint8ClampedArray(w * h * 4).fill(255);
+    for (let y = 2; y < 8; y += 1) {
+      const idx = (y * w + 5) * 4;
+      lightBuf[idx] = 10;
+      lightBuf[idx + 1] = 10;
+      lightBuf[idx + 2] = 10;
+    }
+    expect(estimateBoldFromPixels(lightBuf, w, h, { x: 0, y: 0, width: w, height: h }, '#ffffff')).toBe(false);
+  });
+
+  it('bakes enhanced lossless PNG pages during applyEditsAndExport with vector text overlays cleanly on top', async () => {
+    const sampleBytes = await createSamplePdf();
+    const enhancedBg = createMinimalSampleLogoPng();
+    const sources: SourceDocument[] = [{ id: 'src-hd', name: 'scan.pdf', bytes: sampleBytes, pageCount: 2 }];
+    const pagePlan: PagePlanItem[] = [{ id: 'p-hd', sourceDocId: 'src-hd', sourcePageIndex: 0, rotationDelta: 0 }];
+    const edits: DocumentEdit[] = [
+      {
+        id: 'rep-hd',
+        kind: 'replace-text',
+        pagePlanId: 'p-hd',
+        originalText: '«Name»',
+        text: 'Awais Soomro',
+        patchRect: { x: 100, y: 600, width: 110, height: 14 },
+        pdfX: 100,
+        baselineY: 603,
+        fontFamily: 'times',
+        bold: true,
+        italic: false,
+        fontSizePt: 11,
+        colorHex: '#000000',
+        backgroundHex: '#ffffff',
+        paddingPt: 1.5,
+        coverOriginal: true,
+        detectedFontLabel: 'OCR · Times Bold · 11pt'
+      }
+    ];
+
+    let renderedCallbackCalled = false;
+    const outBytes = await applyEditsAndExport(sources, pagePlan, edits, {
+      pageEnhancements: { 'p-hd': createEnhanceSettings('crisp-document') },
+      renderEnhancedPagePng: async () => {
+        renderedCallbackCalled = true;
+        return { pngBytes: enhancedBg, widthPt: 595.28, heightPt: 841.89 };
+      }
+    });
+
+    expect(renderedCallbackCalled).toBe(true);
+    expect(startsWithPdfHeader(outBytes)).toBe(true);
+    const reloaded = await PDFDocument.load(outBytes, { updateMetadata: false });
+    expect(reloaded.getPageCount()).toBe(1);
+    expect(reloaded.getPage(0).getSize().width).toBeCloseTo(595.28, 1);
   });
 });

@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, FolderOpen, Images } from 'lucide-react';
-import { getCssFontStyle } from '../lib/fontMatcher';
+import { FileText, FolderOpen, Images, ScanText, Sparkles } from 'lucide-react';
+import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
+import {
+  enrichCrispInkHex,
+  estimateBoldFromPixels,
+  estimateInkAndBackgroundFromCanvas,
+  getCssFontStyle
+} from '../lib/fontMatcher';
 import {
   computeReplacePatchRect,
   pdfRectToViewportRect,
@@ -17,9 +23,19 @@ import type {
   DocumentEdit,
   ExtractedTextLine,
   FontAliasRule,
+  PageEnhanceSettings,
   PagePlanItem,
+  PdfRect,
   ToolMode
 } from '../lib/types';
+
+export interface DragEditRegionPayload {
+  patchRect: PdfRect;
+  inkHex: string;
+  bgHex: string;
+  bold: boolean;
+  fontSizePt: number;
+}
 
 interface PdfWorkspaceProps {
   activePage: PagePlanItem | null;
@@ -31,9 +47,19 @@ interface PdfWorkspaceProps {
   edits: DocumentEdit[];
   selectedEditId: string | null;
   fontAliases: FontAliasRule[];
+  enhanceSettings?: PageEnhanceSettings;
+  ocrLines?: ExtractedTextLine[];
+  isOcrRunning: boolean;
+  ocrStatus: string;
+  ocrProgress: number;
+  onNativeLinesChange: (pageId: string, count: number) => void;
+  onCanvasReady: (canvas: HTMLCanvasElement | null, dpr: number) => void;
+  onRunOcr: () => void;
+  onQuickEnhance: () => void;
   onSelectEdit: (editId: string | null) => void;
   onUpdateEdit: (editId: string, updater: (edit: DocumentEdit) => DocumentEdit, recordHistory?: boolean) => void;
-  onClickExtractedLine: (line: ExtractedTextLine) => void;
+  onClickExtractedLine: (line: ExtractedTextLine) => string | null;
+  onDragEditRegion: (payload: DragEditRegionPayload) => string | null;
   onCanvasAddText: (pdfX: number, pdfY: number) => void;
   onCanvasAddWhiteout: (pdfX: number, pdfY: number, pdfWidth: number, pdfHeight: number) => void;
   onOpenPdfClick: () => void;
@@ -76,6 +102,13 @@ type DragState =
       startVpY: number;
       curVpX: number;
       curVpY: number;
+    }
+  | {
+      mode: 'draw-edit-text';
+      startVpX: number;
+      startVpY: number;
+      curVpX: number;
+      curVpY: number;
     };
 
 export function PdfWorkspace({
@@ -88,9 +121,19 @@ export function PdfWorkspace({
   edits,
   selectedEditId,
   fontAliases,
+  enhanceSettings,
+  ocrLines,
+  isOcrRunning,
+  ocrStatus,
+  ocrProgress,
+  onNativeLinesChange,
+  onCanvasReady,
+  onRunOcr,
+  onQuickEnhance,
   onSelectEdit,
   onUpdateEdit,
   onClickExtractedLine,
+  onDragEditRegion,
   onCanvasAddText,
   onCanvasAddWhiteout,
   onOpenPdfClick,
@@ -103,6 +146,7 @@ export function PdfWorkspace({
 }: PdfWorkspaceProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const renderDprRef = useRef<number>(1);
 
   const [pageDims, setPageDims] = useState({
     pageWidthPt: 612,
@@ -136,6 +180,8 @@ export function PdfWorkspace({
             zoom
           );
           if (!cancelled) {
+            renderDprRef.current = res.dpr;
+            onCanvasReady(canvas, res.dpr);
             setPageDims({
               pageWidthPt: res.pageWidthPt,
               pageHeightPt: res.pageHeightPt,
@@ -143,6 +189,7 @@ export function PdfWorkspace({
               viewportHeightPx: res.viewportHeightPx
             });
             setExtractedLines([]);
+            onNativeLinesChange(activePage.id, 0);
           }
           return;
         }
@@ -154,9 +201,13 @@ export function PdfWorkspace({
           activePage.sourcePageIndex + 1,
           canvas,
           zoom,
-          activePage.rotationDelta
+          activePage.rotationDelta,
+          enhanceSettings
         );
         if (cancelled) return;
+
+        renderDprRef.current = res.dpr;
+        onCanvasReady(canvas, res.dpr);
 
         setPageDims({
           pageWidthPt: res.pageWidthPt,
@@ -180,6 +231,7 @@ export function PdfWorkspace({
 
         if (!cancelled) {
           setExtractedLines(lines);
+          onNativeLinesChange(activePage.id, lines.length);
         }
       } catch {
         // Ignore cancelled renders during rapid zoom/page switching
@@ -190,7 +242,7 @@ export function PdfWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activePage, pdfProxy, zoom, fontAliases]);
+  }, [activePage, pdfProxy, zoom, fontAliases, enhanceSettings, onNativeLinesChange, onCanvasReady]);
 
   // Global pointer listeners for moving, resizing, and drawing whiteout boxes
   useEffect(() => {
@@ -279,14 +331,16 @@ export function PdfWorkspace({
           },
           false
         );
-      } else if (dragState.mode === 'draw-whiteout') {
+      } else if (dragState.mode === 'draw-whiteout' || dragState.mode === 'draw-edit-text') {
         const stage = stageRef.current;
         if (!stage) return;
         const rect = stage.getBoundingClientRect();
         const curVpX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
         const curVpY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
         setDragState((prev) =>
-          prev && prev.mode === 'draw-whiteout' ? { ...prev, curVpX, curVpY } : prev
+          prev && (prev.mode === 'draw-whiteout' || prev.mode === 'draw-edit-text')
+            ? { ...prev, curVpX, curVpY }
+            : prev
         );
       }
     }
@@ -310,6 +364,54 @@ export function PdfWorkspace({
             Number(pdfRect.height.toFixed(2))
           );
         }
+      } else if (dragState?.mode === 'draw-edit-text') {
+        const x = Math.min(dragState.startVpX, dragState.curVpX);
+        const y = Math.min(dragState.startVpY, dragState.curVpY);
+        const w = Math.abs(dragState.curVpX - dragState.startVpX);
+        const h = Math.abs(dragState.curVpY - dragState.startVpY);
+        if (w >= 10 && h >= 7) {
+          const pdfRect = viewportRectToPdfRect(
+            { x, y, width: w, height: h },
+            pageDims.pageHeightPt,
+            zoom
+          );
+          const canvas = canvasRef.current;
+          const ctx = canvas ? canvas.getContext('2d', { willReadFrequently: true }) : null;
+          const dpr = renderDprRef.current || 1;
+          const sampled = estimateInkAndBackgroundFromCanvas(ctx, { x, y, width: w, height: h }, dpr);
+          const crispInk = enrichCrispInkHex(sampled.inkHex, sampled.bgHex);
+
+          let bold = false;
+          if (ctx && canvas) {
+            try {
+              const px0 = Math.max(0, Math.floor(x * dpr));
+              const py0 = Math.max(0, Math.floor(y * dpr));
+              const pw = Math.max(2, Math.min(canvas.width - px0, Math.ceil(w * dpr)));
+              const ph = Math.max(2, Math.min(canvas.height - py0, Math.ceil(h * dpr)));
+              const imgData = ctx.getImageData(px0, py0, pw, ph);
+              bold = estimateBoldFromPixels(imgData.data, pw, ph, { x: 0, y: 0, width: pw, height: ph }, sampled.bgHex);
+            } catch {
+              bold = false;
+            }
+          }
+
+          const fontSizePt = Number(Math.max(6, Math.min(72, pdfRect.height * 0.8)).toFixed(1));
+          const createdId = onDragEditRegion({
+            patchRect: {
+              x: Number(pdfRect.x.toFixed(2)),
+              y: Number(pdfRect.y.toFixed(2)),
+              width: Number(pdfRect.width.toFixed(2)),
+              height: Number(pdfRect.height.toFixed(2))
+            },
+            inkHex: crispInk,
+            bgHex: sampled.bgHex,
+            bold,
+            fontSizePt
+          });
+          if (createdId) {
+            setEditingInlineId(createdId);
+          }
+        }
       }
       setDragState(null);
     }
@@ -320,7 +422,7 @@ export function PdfWorkspace({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [dragState, zoom, pageDims.pageHeightPt, onUpdateEdit, onCanvasAddWhiteout]);
+  }, [dragState, zoom, pageDims.pageHeightPt, onUpdateEdit, onCanvasAddWhiteout, onDragEditRegion]);
 
   // Empty welcome state
   if (!activePage) {
@@ -380,6 +482,11 @@ export function PdfWorkspace({
     );
   }
 
+  const activeLines = ocrLines && ocrLines.length > 0 ? ocrLines : extractedLines;
+  const activeLinesSource: 'pdf' | 'ocr' | 'none' =
+    ocrLines && ocrLines.length > 0 ? 'ocr' : extractedLines.length > 0 ? 'pdf' : 'none';
+  const enhancedActive = isEnhancementActive(enhanceSettings);
+
   const pageEdits = edits.filter((e) => e.pagePlanId === activePage.id);
   const replacedLineIds = new Set(
     pageEdits
@@ -406,6 +513,19 @@ export function PdfWorkspace({
     if (tool === 'whiteout') {
       setDragState({
         mode: 'draw-whiteout',
+        startVpX: vpX,
+        startVpY: vpY,
+        curVpX: vpX,
+        curVpY: vpY
+      });
+      return;
+    }
+
+    if (tool === 'edit-text') {
+      onSelectEdit(null);
+      setEditingInlineId(null);
+      setDragState({
+        mode: 'draw-edit-text',
         startVpX: vpX,
         startVpY: vpY,
         curVpX: vpX,
@@ -468,7 +588,7 @@ export function PdfWorkspace({
   }
 
   const draftRectStyle =
-    dragState?.mode === 'draw-whiteout'
+    dragState?.mode === 'draw-whiteout' || dragState?.mode === 'draw-edit-text'
       ? {
           left: Math.min(dragState.startVpX, dragState.curVpX),
           top: Math.min(dragState.startVpY, dragState.curVpY),
@@ -479,6 +599,44 @@ export function PdfWorkspace({
 
   return (
     <main className="workspace">
+      {!activePage.isBlank && (activeLines.length === 0 || isOcrRunning) && (
+        <div className="scanned-action-bar" role="region" aria-label="Image PDF text & graphics tools">
+          {isOcrRunning ? (
+            <div className="scanned-bar-progress">
+              <ScanText size={14} />
+              <span>
+                {ocrStatus || 'Scanning text locally in browser...'} ({Math.round(ocrProgress * 100)}%)
+              </span>
+              <div className="ocr-progress-track inline">
+                <div
+                  className="ocr-progress-fill"
+                  style={{ width: `${Math.max(8, Math.round(ocrProgress * 100))}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <span className="scanned-bar-text">
+                <strong>Image / Scanned Page</strong> — 0 native text blocks. Scan locally to click-edit
+                every field, or drag over any text in Edit Text mode.
+              </span>
+              <div className="scanned-bar-actions">
+                <button type="button" className="btn btn-primary" onClick={onRunOcr}>
+                  <ScanText size={13} />
+                  <span>Scan Text (Local OCR)</span>
+                </button>
+                {!enhancedActive && (
+                  <button type="button" className="btn" onClick={onQuickEnhance}>
+                    <Sparkles size={13} />
+                    <span>HD Enhance Graphics</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="workspace-scroll">
         <div
           ref={stageRef}
@@ -487,15 +645,19 @@ export function PdfWorkspace({
             width: pageDims.viewportWidthPx,
             height: pageDims.viewportHeightPx,
             cursor:
-              tool === 'add-text' ? 'text' : tool === 'whiteout' ? 'crosshair' : 'default'
+              tool === 'add-text'
+                ? 'text'
+                : tool === 'whiteout' || tool === 'edit-text'
+                  ? 'crosshair'
+                  : 'default'
           }}
         >
           <canvas ref={canvasRef} className="pdf-canvas" />
 
           <div className="overlay-layer" onPointerDown={handleOverlayPointerDown}>
-            {/* Detected Existing PDF Text Hitboxes */}
+            {/* Detected Existing PDF or OCR Text Hitboxes */}
             {(tool === 'select' || tool === 'edit-text') &&
-              extractedLines.map((line) => {
+              activeLines.map((line) => {
                 if (replacedLineIds.has(line.id)) return null;
                 const vp = pdfRectToViewportRect(
                   {
@@ -511,20 +673,25 @@ export function PdfWorkspace({
                 return (
                   <div
                     key={line.id}
-                    className={`detected-text-box ${tool === 'edit-text' ? 'edit-mode-visible' : ''}`}
+                    className={`detected-text-box ${tool === 'edit-text' ? 'edit-mode-visible' : ''} ${line.source === 'ocr' ? 'ocr-box' : ''}`}
                     style={{
                       left: vp.x - 2,
                       top: vp.y - 1,
                       width: Math.max(12, vp.width + 4),
                       height: Math.max(12, vp.height + 2)
                     }}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onClickExtractedLine(line);
+                      const createdId = onClickExtractedLine(line);
+                      if (createdId) {
+                        setEditingInlineId(createdId);
+                      }
                     }}
-                    title={`Click to edit (${line.fontMatch.displayLabel}, ${line.fontSizePt}pt)`}
+                    title={`Click to edit (${line.source === 'ocr' ? 'OCR · ' : ''}${line.fontMatch.displayLabel}, ${line.fontSizePt}pt)`}
                   >
                     <span className="detected-font-tag">
+                      {line.source === 'ocr' ? 'OCR · ' : ''}
                       {line.fontMatch.displayLabel} · {line.fontSizePt}pt
                     </span>
                   </div>
@@ -590,6 +757,7 @@ export function PdfWorkspace({
                             prev.kind === 'replace-text' ? { ...prev, text: e.target.value } : prev
                           )
                         }
+                        onFocus={(e) => e.currentTarget.select()}
                         onBlur={() => setEditingInlineId(null)}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') setEditingInlineId(null);
@@ -986,19 +1154,32 @@ export function PdfWorkspace({
               );
             })}
 
-            {draftRectStyle && <div className="draft-whiteout-rect" style={draftRectStyle} />}
+            {draftRectStyle && (
+              <div
+                className={
+                  dragState?.mode === 'draw-edit-text'
+                    ? 'draft-edit-text-rect'
+                    : 'draft-whiteout-rect'
+                }
+                style={draftRectStyle}
+              />
+            )}
           </div>
         </div>
       </div>
 
       <footer className="workspace-statusbar">
         <span>
-          Page {activePageNumber} of {totalPages} · {extractedLines.length} editable text block
-          {extractedLines.length === 1 ? '' : 's'} detected
+          Page {activePageNumber} of {totalPages} · {activeLines.length} editable text block
+          {activeLines.length === 1 ? '' : 's'}
+          {activeLinesSource === 'ocr' ? ' (Local OCR)' : ' detected'}
+          {enhancedActive && enhanceSettings
+            ? ` · HD: ${ENHANCE_PRESETS[enhanceSettings.preset].shortLabel}`
+            : ''}
         </span>
         <span className="statusbar-mono">
-          {Math.round(pageDims.pageWidthPt)} x {Math.round(pageDims.pageHeightPt)} pt · Double-click
-          text, stamps, or signatures to edit
+          {Math.round(pageDims.pageWidthPt)} x {Math.round(pageDims.pageHeightPt)} pt · Click or drag
+          text to edit · Double-click stamps/signatures
         </span>
       </footer>
     </main>

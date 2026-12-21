@@ -7,16 +7,19 @@ import {
   FolderOpen,
   ImagePlus,
   RotateCw,
+  ScanText,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-react';
+import { ENHANCE_PRESETS } from '../lib/documentEnhancer';
 import {
   buildPdfFromImages,
   normalizeBrowserImageFile,
   type ImagePageInput,
   type ImagePageSize
 } from '../lib/imageToPdf';
-import type { RotationDelta } from '../lib/types';
+import type { EnhancePreset, RotationDelta } from '../lib/types';
 
 interface ImageToPdfModalProps {
   isOpen: boolean;
@@ -24,7 +27,11 @@ interface ImageToPdfModalProps {
   initialFiles?: File[];
   onClearInitialFiles: () => void;
   onClose: () => void;
-  onOpenGeneratedPdf: (bytes: Uint8Array, fileName: string) => Promise<void>;
+  onOpenGeneratedPdf: (
+    bytes: Uint8Array,
+    fileName: string,
+    options?: { autoOcr?: boolean }
+  ) => Promise<void>;
   onAppendGeneratedPdf: (bytes: Uint8Array, fileName: string) => Promise<void>;
   onNotify: (message: string) => void;
 }
@@ -46,6 +53,8 @@ export function ImageToPdfModal({
   const [items, setItems] = useState<ImagePageInput[]>([]);
   const [pageSize, setPageSize] = useState<ImagePageSize>('a4');
   const [marginPt, setMarginPt] = useState<number>(18);
+  const [enhancePreset, setEnhancePreset] = useState<EnhancePreset>('crisp-document');
+  const [autoOcrOnOpen, setAutoOcrOnOpen] = useState<boolean>(true);
   const [outputName, setOutputName] = useState('images-to-pdf.pdf');
   const [isDragging, setIsDragging] = useState(false);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
@@ -143,7 +152,8 @@ export function ImageToPdfModal({
       const pdfBytes = await buildPdfFromImages(items, {
         pageSize,
         marginPt,
-        fitMode: 'contain'
+        fitMode: 'contain',
+        enhancePreset
       });
       const fileName = normalizedFilename();
 
@@ -160,7 +170,7 @@ export function ImageToPdfModal({
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         onNotify(
-          `Downloaded "${fileName}" (${items.length} page${items.length === 1 ? '' : 's'}) — 0 bytes uploaded`
+          `Downloaded "${fileName}" (${items.length} page${items.length === 1 ? '' : 's'}, ${ENHANCE_PRESETS[enhancePreset].shortLabel}) — 0 bytes uploaded`
         );
         onClose();
         return;
@@ -173,7 +183,7 @@ export function ImageToPdfModal({
         return;
       }
 
-      await onOpenGeneratedPdf(pdfBytes, fileName);
+      await onOpenGeneratedPdf(pdfBytes, fileName, { autoOcr: autoOcrOnOpen });
       setItems([]);
       onClose();
     } catch (err) {
@@ -298,6 +308,40 @@ export function ImageToPdfModal({
                     placeholder="document.pdf"
                   />
                 </div>
+              </div>
+
+              <div className="img-enhance-bar">
+                <div className="field-group" style={{ flex: 1, minWidth: 200 }}>
+                  <label className="field-label" htmlFor="img2pdf-enhance">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Sparkles size={12} />
+                      <span>Graphics &amp; Ink Quality (Lossless HD)</span>
+                    </span>
+                  </label>
+                  <select
+                    id="img2pdf-enhance"
+                    className="select"
+                    value={enhancePreset}
+                    onChange={(e) => setEnhancePreset(e.target.value as EnhancePreset)}
+                  >
+                    <option value="crisp-document">Crisp Document HD (Recommended — sharp text &amp; white paper)</option>
+                    <option value="ultra-print">Ultra Sharp Print 2x (Strong de-blur &amp; deep black ink)</option>
+                    <option value="vivid-color">Vivid Color HD (Richer colors &amp; contrast)</option>
+                    <option value="original">Original (Keep raw image untouched)</option>
+                  </select>
+                </div>
+
+                <label className="checkbox-row" style={{ alignSelf: 'flex-end', paddingBottom: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={autoOcrOnOpen}
+                    onChange={(e) => setAutoOcrOnOpen(e.target.checked)}
+                  />
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                    <ScanText size={13} />
+                    <span>Auto-detect editable text (Local OCR) in Editor</span>
+                  </span>
+                </label>
               </div>
 
               <div className="img-queue-header">

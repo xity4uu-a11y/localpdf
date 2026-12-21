@@ -5,10 +5,15 @@ import {
   detectFontMatch,
   estimateInkAndBackgroundFromCanvas
 } from './fontMatcher';
+import {
+  enhanceCanvasInPlace,
+  isEnhancementActive
+} from './documentEnhancer';
 import type {
   ExtractedTextLine,
   ExtractedTextRun,
   FontAliasRule,
+  PageEnhanceSettings,
   RotationDelta
 } from './types';
 
@@ -62,7 +67,8 @@ export async function renderPageToCanvas(
   pageNumber1Based: number,
   canvas: HTMLCanvasElement,
   scale: number,
-  rotationDelta: RotationDelta = 0
+  rotationDelta: RotationDelta = 0,
+  enhanceSettings?: PageEnhanceSettings | null
 ): Promise<PageRenderResult> {
   const existingTask = activeRenderTasks.get(canvas);
   if (existingTask) {
@@ -91,6 +97,8 @@ export async function renderPageToCanvas(
   }
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, viewport.width, viewport.height);
 
@@ -102,6 +110,10 @@ export async function renderPageToCanvas(
 
   await renderTask.promise;
 
+  if (enhanceSettings && isEnhancementActive(enhanceSettings)) {
+    enhanceCanvasInPlace(canvas, enhanceSettings);
+  }
+
   return {
     pageWidthPt: unscaledViewport.width,
     pageHeightPt: unscaledViewport.height,
@@ -110,6 +122,55 @@ export async function renderPageToCanvas(
     baseRotation,
     totalRotation,
     dpr
+  };
+}
+
+/**
+ * Renders an HD-enhanced PDF page at print-grade resolution (up to ~300 DPI /
+ * 3000px long edge) as a lossless PNG ready for pdf-lib embedding before crisp
+ * vector edits are drawn on top.
+ */
+export async function renderEnhancedPageToPngBytes(
+  pdfDoc: LoadedPdfProxy,
+  pageNumber1Based: number,
+  rotationDelta: RotationDelta,
+  enhanceSettings: PageEnhanceSettings
+): Promise<{ pngBytes: Uint8Array; widthPt: number; heightPt: number }> {
+  const page = await pdfDoc.getPage(pageNumber1Based);
+  const baseRotation = page.rotate || 0;
+  const totalRotation = (baseRotation + rotationDelta) % 360;
+  const unscaled = page.getViewport({ scale: 1, rotation: totalRotation });
+
+  const maxPt = Math.max(unscaled.width, unscaled.height, 1);
+  const targetMaxPx = enhanceSettings.upscale2x ? 3000 : 2200;
+  const renderScale = Math.max(2.0, Math.min(3.5, targetMaxPx / maxPt));
+  const viewport = page.getViewport({ scale: renderScale, rotation: totalRotation });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    throw new Error('Canvas 2D context unavailable for HD page export.');
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  enhanceCanvasInPlace(canvas, enhanceSettings);
+
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) {
+    throw new Error('Failed to encode enhanced page PNG for export.');
+  }
+  const pngBytes = new Uint8Array(await blob.arrayBuffer());
+  return {
+    pngBytes,
+    widthPt: unscaled.width,
+    heightPt: unscaled.height
   };
 }
 
@@ -275,7 +336,8 @@ export async function extractPageTextLines(
         fontSizePt: run.fontSizePt,
         fontMatch: run.fontMatch,
         inkHex: '#1c1c1e',
-        bgHex: '#ffffff'
+        bgHex: '#ffffff',
+        source: 'pdf'
       });
     }
   }

@@ -5,9 +5,11 @@ import {
   degrees,
   rgb
 } from 'pdf-lib';
+import { isEnhancementActive } from './documentEnhancer';
 import { getStandardFontKey, hexToRgb01 } from './fontMatcher';
 import type {
   DocumentEdit,
+  PageEnhanceSettings,
   PagePlanItem,
   PdfRect,
   SourceDocument,
@@ -15,6 +17,14 @@ import type {
   StandardFontKey,
   ViewportRect
 } from './types';
+
+export interface PdfExportOptions {
+  pageEnhancements?: Record<string, PageEnhanceSettings>;
+  renderEnhancedPagePng?: (
+    planItem: PagePlanItem,
+    settings: PageEnhanceSettings
+  ) => Promise<{ pngBytes: Uint8Array; widthPt: number; heightPt: number } | null>;
+}
 
 const STANDARD_FONT_ENUM_MAP: Record<StandardFontKey, StandardFonts> = {
   Helvetica: StandardFonts.Helvetica,
@@ -184,7 +194,8 @@ function toPdfRgb(hex: string) {
 export async function applyEditsAndExport(
   sources: SourceDocument[],
   pagePlan: PagePlanItem[],
-  edits: DocumentEdit[]
+  edits: DocumentEdit[],
+  exportOptions?: PdfExportOptions
 ): Promise<Uint8Array> {
   if (pagePlan.length === 0) {
     throw new Error('Cannot export a document with zero pages.');
@@ -225,8 +236,40 @@ export async function applyEditsAndExport(
 
   for (const planItem of pagePlan) {
     let page;
+    const enhanceCfg = exportOptions?.pageEnhancements?.[planItem.id];
+    let bakedRotationIntoImage = false;
+
     if (planItem.isBlank) {
       page = outDoc.addPage([planItem.blankWidthPt ?? 612, planItem.blankHeightPt ?? 792]);
+    } else if (
+      enhanceCfg &&
+      isEnhancementActive(enhanceCfg) &&
+      exportOptions?.renderEnhancedPagePng
+    ) {
+      const enhancedRaster = await exportOptions.renderEnhancedPagePng(planItem, enhanceCfg);
+      if (enhancedRaster) {
+        page = outDoc.addPage([enhancedRaster.widthPt, enhancedRaster.heightPt]);
+        const embeddedBg = await outDoc.embedPng(enhancedRaster.pngBytes);
+        page.drawImage(embeddedBg, {
+          x: 0,
+          y: 0,
+          width: enhancedRaster.widthPt,
+          height: enhancedRaster.heightPt
+        });
+        bakedRotationIntoImage = true;
+      } else {
+        let srcPdf = sourceCache.get(planItem.sourceDocId);
+        if (!srcPdf) {
+          const srcDoc = sourceById.get(planItem.sourceDocId);
+          if (!srcDoc) {
+            throw new Error(`Missing source PDF for id "${planItem.sourceDocId}".`);
+          }
+          srcPdf = await PDFDocument.load(srcDoc.bytes, { ignoreEncryption: true });
+          sourceCache.set(planItem.sourceDocId, srcPdf);
+        }
+        const [copied] = await outDoc.copyPages(srcPdf, [planItem.sourcePageIndex]);
+        page = outDoc.addPage(copied);
+      }
     } else {
       let srcPdf = sourceCache.get(planItem.sourceDocId);
       if (!srcPdf) {
@@ -242,7 +285,7 @@ export async function applyEditsAndExport(
       page = outDoc.addPage(copied);
     }
 
-    if (planItem.rotationDelta !== 0) {
+    if (planItem.rotationDelta !== 0 && !bakedRotationIntoImage) {
       const currentAngle = page.getRotation().angle;
       page.setRotation(degrees((currentAngle + planItem.rotationDelta) % 360));
     }

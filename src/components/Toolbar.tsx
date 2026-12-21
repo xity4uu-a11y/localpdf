@@ -9,6 +9,8 @@ import {
   MousePointer2,
   PenTool,
   Redo2,
+  ScanText,
+  Sparkles,
   Stamp,
   Sun,
   Type,
@@ -37,6 +39,11 @@ interface ToolbarProps {
   onInsertImageClick: () => void;
   onOpenStamp: () => void;
   onOpenSignature: () => void;
+  onRunOcr: () => void;
+  isOcrRunning: boolean;
+  ocrProgress: number;
+  isPageEnhanced: boolean;
+  onToggleQuickEnhance: () => void;
   onDownloadPdf: () => void;
   isExporting: boolean;
   theme: 'light' | 'dark';
@@ -61,6 +68,11 @@ export function Toolbar({
   onInsertImageClick,
   onOpenStamp,
   onOpenSignature,
+  onRunOcr,
+  isOcrRunning,
+  ocrProgress,
+  isPageEnhanced,
+  onToggleQuickEnhance,
   onDownloadPdf,
   isExporting,
   theme,
@@ -90,7 +102,8 @@ export function Toolbar({
           title="Convert JPG, PNG, or WebP images into a PDF locally"
         >
           <Images size={14} />
-          <span>Images → PDF</span>
+          <span className="toolbar-label-full">Images → PDF</span>
+          <span className="toolbar-label-compact">Img→PDF</span>
         </button>
 
         {hasDocument ? (
@@ -182,6 +195,29 @@ export function Toolbar({
               <span>Sign</span>
             </button>
           </div>
+
+          <div className="toolbar-divider" />
+
+          <button
+            type="button"
+            className={`btn ${isOcrRunning ? 'btn-active-soft' : ''}`}
+            onClick={onRunOcr}
+            disabled={isOcrRunning}
+            title="Detect editable text on scanned or image-based pages locally in browser"
+          >
+            <ScanText size={13} />
+            <span>{isOcrRunning ? `OCR ${Math.round(ocrProgress * 100)}%` : 'OCR'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`btn ${isPageEnhanced ? 'btn-active-soft' : ''}`}
+            onClick={onToggleQuickEnhance}
+            title="Toggle Crisp Document HD enhancement (sharp text, pure white paper, rich colors)"
+          >
+            <Sparkles size={13} />
+            <span>{isPageEnhanced ? 'HD On' : 'HD'}</span>
+          </button>
 
           <div className="toolbar-divider" />
 

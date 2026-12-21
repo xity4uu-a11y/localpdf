@@ -1,7 +1,8 @@
 import { PDFDocument, degrees } from 'pdf-lib';
+import { createEnhanceSettings, enhanceImageBytesToCrispPng, isEnhancementActive } from './documentEnhancer';
 import { detectImageFormat } from './pdfEditor';
 import { bytesToDataUrl } from './samplePdf';
-import type { RotationDelta } from './types';
+import type { EnhancePreset, RotationDelta } from './types';
 
 export type ImagePageSize = 'a4' | 'a4-landscape' | 'letter' | 'fit';
 
@@ -20,6 +21,7 @@ export interface ImageToPdfOptions {
   pageSize: ImagePageSize;
   marginPt: number;
   fitMode?: 'contain' | 'cover';
+  enhancePreset?: EnhancePreset;
 }
 
 export interface ComputedImagePlacement {
@@ -202,6 +204,8 @@ export async function normalizeBrowserImageFile(file: File): Promise<{
     if (!ctx) {
       throw new Error('Could not initialize canvas context for image conversion.');
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
 
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -239,16 +243,44 @@ export async function buildPdfFromImages(
   pdfDoc.setCreationDate(new Date());
   pdfDoc.setModificationDate(new Date());
 
+  const enhanceSettings =
+    options.enhancePreset && options.enhancePreset !== 'original'
+      ? createEnhanceSettings(options.enhancePreset)
+      : null;
+
   for (const imgInput of images) {
-    const fmt = detectImageFormat(imgInput.bytes, imgInput.mimeType);
+    let targetBytes = imgInput.bytes;
+    let targetMime = imgInput.mimeType;
+    let targetW = imgInput.widthPx;
+    let targetH = imgInput.heightPx;
+
+    if (
+      enhanceSettings &&
+      isEnhancementActive(enhanceSettings) &&
+      typeof document !== 'undefined'
+    ) {
+      const enhanced = await enhanceImageBytesToCrispPng(
+        imgInput.bytes,
+        imgInput.mimeType,
+        enhanceSettings
+      );
+      targetBytes = enhanced.bytes;
+      targetMime = enhanced.mimeType;
+      if (enhanced.widthPx > 0 && enhanced.heightPx > 0) {
+        targetW = enhanced.widthPx;
+        targetH = enhanced.heightPx;
+      }
+    }
+
+    const fmt = detectImageFormat(targetBytes, targetMime);
     const embedded =
       fmt === 'png'
-        ? await pdfDoc.embedPng(imgInput.bytes)
-        : await pdfDoc.embedJpg(imgInput.bytes);
+        ? await pdfDoc.embedPng(targetBytes)
+        : await pdfDoc.embedJpg(targetBytes);
 
     const placement = computePageAndImagePlacement(
-      imgInput.widthPx || embedded.width,
-      imgInput.heightPx || embedded.height,
+      targetW || embedded.width,
+      targetH || embedded.height,
       imgInput.rotation,
       options
     );
