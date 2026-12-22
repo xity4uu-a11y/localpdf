@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FilePlus, FileText, FolderOpen, Images, ScanText, Sparkles } from 'lucide-react';
+import { FilePlus, FileText, FolderOpen, Images, Receipt, ScanText, Sparkles } from 'lucide-react';
 import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
 import {
   enrichCrispInkHex,
@@ -64,6 +64,7 @@ interface PdfWorkspaceProps {
   onCanvasAddWhiteout: (pdfX: number, pdfY: number, pdfWidth: number, pdfHeight: number) => void;
   onOpenPdfClick: () => void;
   onOpenCleanPdf: () => void;
+  onOpenInvoiceStudio: () => void;
   onOpenImageToPdf: () => void;
   onOpenSample: () => void;
   onDropPdfFile: (file: File) => void;
@@ -139,6 +140,7 @@ export function PdfWorkspace({
   onCanvasAddWhiteout,
   onOpenPdfClick,
   onOpenCleanPdf,
+  onOpenInvoiceStudio,
   onOpenImageToPdf,
   onOpenSample,
   onDropPdfFile,
@@ -456,16 +458,20 @@ export function PdfWorkspace({
             <div className="dropzone-icon" aria-hidden="true">
               <FileText size={22} />
             </div>
-            <h1 className="dropzone-title">Drop a PDF or Images to edit in your browser</h1>
+            <h1 className="dropzone-title">Edit PDFs, Build Invoices &amp; Create Clean Documents Locally</h1>
             <p className="dropzone-subtitle">
-              Edit existing PDF text with matched fonts, convert JPG/PNG/WebP images to PDF, add or
-              replace stamps &amp; signatures, swap logos, or merge pages. 100% free with zero
-              watermarks and zero uploads.
+              Edit native or scanned PDFs (Local OCR + HD Print Enhance), generate GST/VAT invoices
+              &amp; quotations, build custom-sized clean PDFs with logos, convert images to PDF, and
+              sign or stamp — 100% browser-local with zero uploads.
             </p>
             <div className="dropzone-actions">
               <button type="button" className="btn btn-primary" onClick={onOpenPdfClick}>
                 <FolderOpen size={14} />
                 <span>Choose PDF File</span>
+              </button>
+              <button type="button" className="btn" onClick={onOpenInvoiceStudio}>
+                <Receipt size={14} />
+                <span>Invoice / Quote</span>
               </button>
               <button type="button" className="btn" onClick={onOpenCleanPdf}>
                 <FilePlus size={14} />
@@ -473,10 +479,10 @@ export function PdfWorkspace({
               </button>
               <button type="button" className="btn" onClick={onOpenImageToPdf}>
                 <Images size={14} />
-                <span>Images → PDF (JPG/PNG)</span>
+                <span>Images → PDF</span>
               </button>
               <button type="button" className="btn" onClick={onOpenSample}>
-                <span>Open Sample PDF</span>
+                <span>Sample PDF</span>
               </button>
             </div>
             <p className="dropzone-footnote">

@@ -9,6 +9,7 @@ import {
   Moon,
   MousePointer2,
   PenTool,
+  Receipt,
   Redo2,
   ScanText,
   Sparkles,
@@ -35,6 +36,7 @@ interface ToolbarProps {
   onZoomChange: (zoom: number) => void;
   onOpenPdfClick: () => void;
   onOpenCleanPdf: () => void;
+  onOpenInvoiceStudio: () => void;
   onOpenImageToPdf: () => void;
   onMergePdfClick: () => void;
   onOpenSample: () => void;
@@ -65,6 +67,7 @@ export function Toolbar({
   onZoomChange,
   onOpenPdfClick,
   onOpenCleanPdf,
+  onOpenInvoiceStudio,
   onOpenImageToPdf,
   onMergePdfClick,
   onOpenSample,
@@ -107,6 +110,16 @@ export function Toolbar({
           <FilePlus size={14} />
           <span className="toolbar-label-full">Clean PDF</span>
           <span className="toolbar-label-compact">New</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn"
+          onClick={onOpenInvoiceStudio}
+          title="Generate GST/VAT invoices, quotations, proformas, and receipts locally"
+        >
+          <Receipt size={14} />
+          <span>Invoice</span>
         </button>
 
         <button

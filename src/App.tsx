@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CleanPdfModal, type CleanPdfOpenPayload } from './components/CleanPdfModal';
 import { ImageToPdfModal } from './components/ImageToPdfModal';
 import { InspectorPanel } from './components/InspectorPanel';
+import { InvoiceModal } from './components/InvoiceModal';
 import { PageSidebar } from './components/PageSidebar';
 import { PdfWorkspace, type DragEditRegionPayload } from './components/PdfWorkspace';
 import { SignatureModal, type SignatureResult } from './components/SignatureModal';
@@ -67,6 +68,7 @@ export default function App() {
   const [editingStampId, setEditingStampId] = useState<string | null>(null);
   const [imageToPdfOpen, setImageToPdfOpen] = useState(false);
   const [cleanPdfOpen, setCleanPdfOpen] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [pendingConverterFiles, setPendingConverterFiles] = useState<File[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [pageEnhancements, setPageEnhancements] = useState<Record<string, PageEnhanceSettings>>({});
@@ -1020,10 +1022,10 @@ export default function App() {
         setTool('add-text');
       } else if (e.key.toLowerCase() === 'w') {
         setTool('whiteout');
-      } else if (e.key.toLowerCase() === 'm' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen) {
+      } else if (e.key.toLowerCase() === 'm' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen && !invoiceOpen) {
         setEditingStampId(null);
         setStampOpen(true);
-      } else if (e.key.toLowerCase() === 's' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen) {
+      } else if (e.key.toLowerCase() === 's' && present.pagePlan.length > 0 && !stampOpen && !signatureOpen && !imageToPdfOpen && !cleanPdfOpen && !invoiceOpen) {
         setEditingSignatureId(null);
         setSignatureOpen(true);
       }
@@ -1040,7 +1042,8 @@ export default function App() {
     stampOpen,
     signatureOpen,
     imageToPdfOpen,
-    cleanPdfOpen
+    cleanPdfOpen,
+    invoiceOpen
   ]);
 
   const hasDocument = present.pagePlan.length > 0;
@@ -1140,6 +1143,7 @@ export default function App() {
         onZoomChange={setZoom}
         onOpenPdfClick={() => openFileInputRef.current?.click()}
         onOpenCleanPdf={() => setCleanPdfOpen(true)}
+        onOpenInvoiceStudio={() => setInvoiceOpen(true)}
         onOpenImageToPdf={() => setImageToPdfOpen(true)}
         onMergePdfClick={() => mergeFileInputRef.current?.click()}
         onOpenSample={handleOpenSample}
@@ -1183,6 +1187,7 @@ export default function App() {
           onMergePdfClick={() => mergeFileInputRef.current?.click()}
           onOpenImageToPdf={() => setImageToPdfOpen(true)}
           onOpenCleanPdf={() => setCleanPdfOpen(true)}
+          onOpenInvoiceStudio={() => setInvoiceOpen(true)}
         />
 
         <PdfWorkspace
@@ -1212,6 +1217,7 @@ export default function App() {
           onCanvasAddWhiteout={handleCanvasAddWhiteout}
           onOpenPdfClick={() => openFileInputRef.current?.click()}
           onOpenCleanPdf={() => setCleanPdfOpen(true)}
+          onOpenInvoiceStudio={() => setInvoiceOpen(true)}
           onOpenImageToPdf={() => setImageToPdfOpen(true)}
           onOpenSample={handleOpenSample}
           onDropPdfFile={handleDropPdfFile}
@@ -1260,6 +1266,15 @@ export default function App() {
           onTriggerPresetAction={handleTriggerPresetAction}
         />
       </div>
+
+      <InvoiceModal
+        isOpen={invoiceOpen}
+        hasOpenDocument={hasDocument}
+        onClose={() => setInvoiceOpen(false)}
+        onOpenGeneratedPdf={loadNewPdfBytes}
+        onAppendGeneratedPdf={mergePdfBytes}
+        onNotify={showToast}
+      />
 
       <CleanPdfModal
         isOpen={cleanPdfOpen}

@@ -13,6 +13,13 @@ import {
   stripSubsetPrefix
 } from '../src/lib/fontMatcher';
 import {
+  amountToWords,
+  buildInvoicePdfBytes,
+  calculateInvoiceTotals,
+  formatMoney,
+  type InvoiceDraft
+} from '../src/lib/invoicePdfBuilder';
+import {
   buildCleanPdfBaseAndEdits,
   buildCleanPdfDownloadBytes,
   FONT_STYLE_PRESETS,
@@ -962,5 +969,176 @@ describe('cleanPdfBuilder — custom dimensions, logo placement, templates & sty
     expect(loaded.getPageCount()).toBe(2);
     expect(loaded.getPage(0).getSize().width).toBeCloseTo(566.93, 1);
     expect(loaded.getPage(0).getSize().height).toBeCloseTo(708.66, 1);
+  });
+
+  it('clamps extreme/invalid custom dimensions and HD enhancer sliders safely without NaN or crashes', () => {
+    const clampedMin = resolveCleanPageDimensions({
+      pagePreset: 'custom',
+      customWidth: -50,
+      customHeight: Number.NaN,
+      customUnit: 'mm',
+      orientation: 'portrait'
+    });
+    expect(clampedMin.widthPt).toBeGreaterThanOrEqual(72);
+    expect(clampedMin.heightPt).toBeGreaterThanOrEqual(72);
+
+    const clampedMax = resolveCleanPageDimensions({
+      pagePreset: 'custom',
+      customWidth: 99999,
+      customHeight: 99999,
+      customUnit: 'mm',
+      orientation: 'landscape'
+    });
+    expect(clampedMax.widthPt).toBeLessThanOrEqual(2880);
+    expect(clampedMax.heightPt).toBeLessThanOrEqual(2880);
+
+    // Extreme 100% HD enhancement on tiny 3x3 buffer produces strictly valid 0..255 bytes
+    const tiny = new Uint8ClampedArray(3 * 3 * 4).fill(128);
+    tiny[0] = 240;
+    tiny[1] = 238;
+    tiny[2] = 230;
+    tiny[16] = 40;
+    tiny[17] = 95;
+    tiny[18] = 210;
+    enhanceImageDataPixels(tiny, 3, 3, {
+      preset: 'ultra-print',
+      sharpness: 100,
+      inkDepth: 100,
+      paperClean: 100,
+      vibrance: 100,
+      upscale2x: true
+    });
+    for (let i = 0; i < tiny.length; i += 1) {
+      expect(Number.isFinite(tiny[i])).toBe(true);
+      expect(tiny[i]).toBeGreaterThanOrEqual(0);
+      expect(tiny[i]).toBeLessThanOrEqual(255);
+    }
+  });
+});
+
+describe('invoicePdfBuilder — hardened GST/VAT math, rounding, multi-page vector pagination & templates', () => {
+  const baseDraft: InvoiceDraft = {
+    docType: 'invoice',
+    template: 'swiss-minimal',
+    pageFormat: 'a4',
+    currencyCode: 'PKR',
+    accentHex: '#0f172a',
+    invoiceNumber: 'INV-2026-108',
+    issueDate: '2026-12-22',
+    dueDate: '2027-01-05',
+    businessName: 'Studio Labs',
+    businessTagline: 'Engineering & Consulting',
+    businessTaxId: 'NTN: 42100-112233-9',
+    businessAddress: 'Floor 4, Business Avenue',
+    businessContact: 'billing@studio.example',
+    clientName: 'Jordan Ellis',
+    clientCompany: 'Acme Global',
+    clientTaxId: 'VAT-9910',
+    clientAddress: '100 Main Road',
+    clientEmail: 'ap@acme.example',
+    items: [
+      { id: '1', description: 'Item A', quantity: 3, unitPrice: 19.99, taxPct: 17 },
+      { id: '2', description: 'Item B', quantity: 1, unitPrice: 0.1, taxPct: 5 },
+      { id: '3', description: 'Item C', quantity: 1, unitPrice: 0.2, taxPct: 0 }
+    ],
+    taxMode: 'split-gst',
+    taxLabel: 'GST',
+    taxRatePct: 17.5,
+    discountMode: 'percent',
+    discountValue: 10,
+    shippingFee: 12.5,
+    amountPaid: 20,
+    statusStamp: 'PAID',
+    paymentDetails: 'IBAN PK00TEST123456',
+    notes: 'Net 14 days — thank you!',
+    showAmountInWords: true,
+    logo: null
+  };
+
+  it('computes exact floating-point safe totals, odd-cent CGST+SGST split, clamps negative/overpayment edges, and formats words', () => {
+    // 3*19.99 + 0.1 + 0.2 = 59.97 + 0.30 = 60.27
+    const t = calculateInvoiceTotals(baseDraft);
+    expect(t.subtotal).toBe(60.27);
+    expect(t.discountAmount).toBe(6.03);
+    expect(t.taxableSubtotal).toBe(54.24);
+    expect(t.taxAmount).toBe(9.49);
+    // Split CGST + SGST must ALWAYS equal exact taxAmount with zero cent drift
+    expect(Number((t.cgstAmount + t.sgstAmount).toFixed(2))).toBe(t.taxAmount);
+    expect(t.grandTotal).toBe(76.23);
+    expect(t.balanceDue).toBe(56.23);
+
+    // Per-item mixed tax mode with proportional flat discount
+    const perItem = calculateInvoiceTotals({
+      ...baseDraft,
+      taxMode: 'per-item',
+      discountMode: 'fixed',
+      discountValue: 10,
+      shippingFee: 0,
+      amountPaid: 99999 // overpayment must clamp balanceDue to 0, never negative
+    });
+    expect(perItem.balanceDue).toBe(0);
+    expect(perItem.taxAmount).toBeGreaterThan(0);
+
+    // Extreme negative / >100% discount inputs stay safely clamped
+    const clamped = calculateInvoiceTotals({
+      items: [{ id: 'neg', description: 'Bad', quantity: -5, unitPrice: -100, taxPct: -10 }],
+      taxMode: 'single',
+      taxRatePct: -5,
+      discountMode: 'percent',
+      discountValue: 250,
+      shippingFee: -20,
+      amountPaid: -10
+    });
+    expect(clamped.subtotal).toBe(0);
+    expect(clamped.grandTotal).toBe(0);
+    expect(clamped.balanceDue).toBe(0);
+
+    expect(amountToWords(1250450.75, 'USD')).toBe(
+      'USD One Million Two Hundred Fifty Thousand Four Hundred Fifty and Seventy Five/100 Only'
+    );
+    expect(formatMoney(45000, 'PKR', true)).toBe('Rs 45,000.00');
+  });
+
+  it('builds valid vector PDFs across all 4 templates (including logos, special Unicode sanitization, and 22-item auto-pagination)', async () => {
+    const logoPng = createMinimalSampleLogoPng();
+    const logo = {
+      name: 'emblem.png',
+      bytes: logoPng,
+      mimeType: 'image/png' as const,
+      previewDataUrl: bytesToDataUrl(logoPng, 'image/png'),
+      aspectRatio: 1
+    };
+
+    for (const template of ['swiss-minimal', 'executive-editorial', 'modern-agency', 'retail-gst'] as const) {
+      const pdfBytes = await buildInvoicePdfBytes({
+        ...baseDraft,
+        template,
+        logo,
+        notes: 'Special chars test — €100 → Paid ✓'
+      });
+      expect(startsWithPdfHeader(pdfBytes)).toBe(true);
+      const reloaded = await PDFDocument.load(pdfBytes, { updateMetadata: false });
+      expect(reloaded.getPageCount()).toBe(1);
+    }
+
+    // 22 line items must auto-paginate cleanly onto 2+ pages without dropping rows
+    const manyItems = Array.from({ length: 22 }, (_, i) => ({
+      id: `m-${i}`,
+      description: `Enterprise Service Milestone #${i + 1} — Full Architecture & QA`,
+      quantity: i + 1,
+      unitPrice: 125.5,
+      taxPct: 10
+    }));
+    const multiPageBytes = await buildInvoicePdfBytes({
+      ...baseDraft,
+      docType: 'quotation',
+      pageFormat: 'letter',
+      taxMode: 'per-item',
+      items: manyItems,
+      statusStamp: 'QUOTE'
+    });
+    const multiDoc = await PDFDocument.load(multiPageBytes, { updateMetadata: false });
+    expect(multiDoc.getPageCount()).toBeGreaterThanOrEqual(2);
+    expect(multiDoc.getPage(0).getSize().width).toBe(612);
   });
 });

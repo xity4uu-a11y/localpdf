@@ -5,15 +5,11 @@
   <img src="assets/banner.svg" alt="localpdf — client-side browser PDF editor" width="100%" />
 </p>
 
-# localpdf — Edit PDF text, swap logos, and download for free without hitting a paywall.
+# localpdf — All-in-One Browser PDF Editor, Local OCR, HD Enhancer & Invoice Studio
 
-**Live App (runs 100% in your browser, zero uploads):** https://xity4uu-a11y.github.io/localpdf/
+**Live App (100% browser-local, zero uploads, zero paywalls):** https://xity4uu-a11y.github.io/localpdf/
 
-I built `localpdf` after spending ten minutes fixing two typos and a header logo in an invoice PDF on a popular web editor, clicking **Download**, and getting stopped by a subscription modal.
-
-PDF files are just structured bytes. Modern browsers already have everything required to render pages (`pdfjs-dist`) and write modified PDFs (`pdf-lib`) right inside a single tab. There is no good reason to upload a resume, studio invoice, proposal, or event handout to a remote server just to fix a line of text or drop in a signature.
-
-`localpdf` runs entirely in browser memory. Open a PDF, click existing text to replace it in a matched font, swap a logo, sign a page, reorder or merge PDFs, and click **Download PDF**. Zero accounts, zero watermarks, zero server uploads.
+`localpdf` is a complete, zero-upload document studio running entirely inside your browser tab (`PDF.js`, `pdf-lib`, and local WASM `Tesseract.js`). Edit native or scanned PDFs with matched fonts, HD-enhance faded scans to laser-print clarity, build custom-sized clean PDFs with brand logos, generate multi-currency GST/VAT invoices & quotations, convert images to lossless HD PDFs, and place editable stamps or signatures — with **0 bytes uploaded**, **zero accounts**, and **zero watermarks**.
 
 ## Walkthrough
 
@@ -25,6 +21,7 @@ PDF files are just structured bytes. Modern browsers already have everything req
 
 ## What Actually Works
 
+- **Built-in Invoice & Quotation Studio (`Invoice`):** Generate crisp 100% vector **Invoices**, **Quotations** (with 1-click *Convert to Invoice*), **Proforma Invoices**, and **Payment Receipts** across 4 executive templates (`Swiss Minimal`, `Executive Serif`, `Modern Agency`, `Retail / GST Bill`). Includes 10 currencies (`PKR`, `USD`, `EUR`, `GBP`, `AED`, `SAR`, `INR`, `CAD`, `AUD`, `SGD`), flexible tax modes (`No Tax`, `Single GST/VAT`, `Split CGST+SGST`, `Per-Item Tax %`), discounts, shipping, deposit/balance tracking, automatic **Amount in Words**, logo upload, status stamps (`PAID`, `DRAFT`, `QUOTE`, `OVERDUE`), auto multi-page pagination, local browser business profile presets, and 1-click **Open in Editor** to sign or stamp immediately.
 - **Create Clean PDF from Scratch (`Clean PDF`):** Generate fresh 100% vector PDFs with custom page sizes (`A4`, `US Letter`, `US Legal`, `A5`, `Square`, `Business Card`, or exact custom width × height in `mm`/`in`/`px`/`pt`), portrait or landscape orientation, paper colors, crisp vector frames (`Top Bar`, `Thin Border`, `Double Official Frame`), brand logo upload & positioning, starter layouts (`Blank Clean`, `Letterhead`, `Certificate`, `Notice`), and full font styling (`Modern Sans`, `Classic Serif`, `Executive Caps`, `Editorial Italic`, `Technical Mono`, bold, italic, underline, ALL CAPS, tracking, and left/center/right alignment).
 - **Images → PDF Converter with Lossless HD Graphics (JPG / PNG / WebP → PDF):** Drop or select multiple images, reorder pages, rotate individual images 90°, choose page size (`A4 Portrait`, `A4 Landscape`, `US Letter`, or `Fit Page to Image`), margins, and **Graphics & Ink Quality** (`Crisp Document HD`, `Ultra Sharp Print 2x`, `Vivid Color HD`, or `Original`), plus optional **Auto-Scan Text (Local OCR)** when opening directly in the editor — 100% locally in browser memory.
 - **Edit Scanned & Image-Based PDFs (Local Browser OCR + Drag-to-Edit):** When opening an image-converted or scanned PDF with 0 native text blocks, run **Scan Text (Local OCR)** (WebAssembly Tesseract.js inside your browser — zero bytes uploaded) to turn multi-column forms, vouchers, and scans into clickable, font-size-, bold-, and crisp-ink-matched editable fields. You can also **drag a box anywhere in Edit Text mode** to immediately replace any custom text region with auto-sampled background and deep ink color.

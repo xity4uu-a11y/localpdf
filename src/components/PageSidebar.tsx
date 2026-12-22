@@ -6,6 +6,7 @@ import {
   FilePlus2,
   Images,
   PlusSquare,
+  Receipt,
   RotateCw,
   Trash2
 } from 'lucide-react';
@@ -69,6 +70,7 @@ interface PageSidebarProps {
   onMergePdfClick: () => void;
   onOpenImageToPdf: () => void;
   onOpenCleanPdf: () => void;
+  onOpenInvoiceStudio: () => void;
 }
 
 export function PageSidebar({
@@ -83,7 +85,8 @@ export function PageSidebar({
   onInsertBlankPage,
   onMergePdfClick,
   onOpenImageToPdf,
-  onOpenCleanPdf
+  onOpenCleanPdf,
+  onOpenInvoiceStudio
 }: PageSidebarProps) {
   const editCounts = new Map<string, number>();
   for (const e of edits) {
@@ -179,6 +182,10 @@ export function PageSidebar({
       </div>
 
       <div className="sidebar-footer">
+        <button type="button" className="btn" onClick={onOpenInvoiceStudio} style={{ width: '100%' }}>
+          <Receipt size={13} />
+          <span>Invoice &amp; Quote</span>
+        </button>
         <button type="button" className="btn" onClick={onOpenCleanPdf} style={{ width: '100%' }}>
           <FilePlus size={13} />
           <span>New Clean PDF</span>

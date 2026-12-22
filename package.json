@@ -1,9 +1,9 @@
 {
   "name": "localpdf",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": false,
   "type": "module",
-  "description": "Browser-only PDF editor & Image-to-PDF converter with automatic font matching, text editing, editable stamps & signatures, logo swapping, and page merging — no uploads and no download paywall.",
+  "description": "All-in-one 100% browser-local PDF & Invoice Studio: edit native or scanned PDFs (local WASM OCR + HD print enhancer), create clean custom-sized PDFs, generate GST/VAT invoices & quotations, convert images to PDF, add editable stamps & signatures, and merge pages — zero uploads, zero paywalls.",
   "license": "MIT",
   "author": "xity4uu-a11y",
   "repository": {
