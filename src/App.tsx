@@ -13,10 +13,21 @@ import {
   ENHANCE_PRESETS,
   isEnhancementActive
 } from './lib/documentEnhancer';
-import { formatFontDisplayLabel } from './lib/fontMatcher';
-import { normalizeBrowserImageFile } from './lib/imageToPdf';
-import { runLocalOcrOnPdfPage } from './lib/ocrEngine';
-import { applyEditsAndExport } from './lib/pdfEditor';
+import {
+  listUploadedCustomFonts,
+  registerLocalCustomFont
+} from './lib/fontStyleBrain';
+import {
+  exportEditedPageAsImageBytes,
+  renderStyledTextPatchPng
+} from './lib/imageExporter';
+import { buildPdfFromImages, normalizeBrowserImageFile } from './lib/imageToPdf';
+import {
+  prewarmLocalOcrWorker,
+  runFastRegionOcrAndInspect,
+  runLocalOcrOnPdfPage
+} from './lib/ocrEngine';
+import { applyEditsAndExport, pdfRectToViewportRect } from './lib/pdfEditor';
 import {
   loadPdfProxy,
   renderEnhancedPageToPngBytes,
@@ -26,6 +37,7 @@ import { collectPluginFontAliases } from './lib/presets';
 import { bytesToDataUrl, createMinimalSampleLogoPng, createSamplePdf } from './lib/samplePdf';
 import type {
   DocumentEdit,
+  DocumentSourceMode,
   EditorSnapshot,
   ExtractedTextLine,
   PageEnhanceSettings,
@@ -51,6 +63,9 @@ export default function App() {
   const [sources, setSources] = useState<SourceDocument[]>([]);
   const [pdfProxies, setPdfProxies] = useState<Map<string, LoadedPdfProxy>>(new Map());
   const [documentName, setDocumentName] = useState('');
+  const [documentSourceMode, setDocumentSourceMode] = useState<DocumentSourceMode>('pdf');
+  const [customFonts, setCustomFonts] = useState<string[]>(() => listUploadedCustomFonts());
+  const [isRegionInspecting, setIsRegionInspecting] = useState(false);
 
   // Undo / redo history
   const [past, setPast] = useState<EditorSnapshot[]>([]);
@@ -106,6 +121,7 @@ export default function App() {
   });
 
   const openFileInputRef = useRef<HTMLInputElement | null>(null);
+  const directImageInputRef = useRef<HTMLInputElement | null>(null);
   const mergeFileInputRef = useRef<HTMLInputElement | null>(null);
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const replacingImageEditIdRef = useRef<string | null>(null);
@@ -161,7 +177,11 @@ export default function App() {
   }, [present]);
 
   const loadNewPdfBytes = useCallback(
-    async (bytes: Uint8Array, name: string, options?: { autoOcr?: boolean }) => {
+    async (
+      bytes: Uint8Array,
+      name: string,
+      options?: { autoOcr?: boolean; sourceMode?: DocumentSourceMode }
+    ) => {
       try {
         const proxy = await loadPdfProxy(bytes);
         const srcId = makeId('src');
@@ -181,6 +201,7 @@ export default function App() {
         setSources([newSrc]);
         setPdfProxies(new Map([[srcId, proxy]]));
         setDocumentName(name);
+        setDocumentSourceMode(options?.sourceMode ?? 'pdf');
         setPast([]);
         setFuture([]);
         setPresent({ pagePlan: pages, edits: [] });
@@ -191,18 +212,53 @@ export default function App() {
         setSelectedEditId(null);
         setTool('edit-text');
         if (options?.autoOcr && pages[0]) {
+          prewarmLocalOcrWorker();
           setPendingAutoOcrPageId(pages[0].id);
         } else {
           setPendingAutoOcrPageId(null);
         }
-        showToast(`Loaded "${name}" (${proxy.numPages} page${proxy.numPages === 1 ? '' : 's'}) locally`);
+        showToast(
+          options?.sourceMode === 'image'
+            ? `Opened image "${name}" — analyzing fonts, colors & editable text...`
+            : `Loaded "${name}" (${proxy.numPages} page${proxy.numPages === 1 ? '' : 's'}) locally`
+        );
       } catch (err) {
         showToast(
-          `Could not open PDF: ${err instanceof Error ? err.message : 'invalid or encrypted file'}`
+          `Could not open document: ${err instanceof Error ? err.message : 'invalid or encrypted file'}`
         );
       }
     },
     [showToast]
+  );
+
+  const handleOpenImageForEditing = useCallback(
+    async (file: File) => {
+      prewarmLocalOcrWorker();
+      try {
+        const normalized = await normalizeBrowserImageFile(file);
+        const pdfBytes = await buildPdfFromImages(
+          [
+            {
+              id: makeId('direct-img'),
+              name: file.name,
+              bytes: normalized.bytes,
+              mimeType: normalized.mimeType,
+              previewDataUrl: normalized.previewDataUrl,
+              widthPx: normalized.widthPx,
+              heightPx: normalized.heightPx,
+              rotation: 0
+            }
+          ],
+          { pageSize: 'fit', marginPt: 0, fitMode: 'contain' }
+        );
+        await loadNewPdfBytes(pdfBytes, file.name, { autoOcr: true, sourceMode: 'image' });
+      } catch (err) {
+        showToast(
+          `Could not open image: ${err instanceof Error ? err.message : 'unsupported image format'}`
+        );
+      }
+    },
+    [loadNewPdfBytes, showToast]
   );
 
   const mergePdfBytes = useCallback(
@@ -273,6 +329,7 @@ export default function App() {
         setSources([newSrc]);
         setPdfProxies(new Map([[srcId, proxy]]));
         setDocumentName(payload.fileName);
+        setDocumentSourceMode('pdf');
         setPast([]);
         setFuture([]);
         setPresent({ pagePlan: pages, edits: initialEdits });
@@ -298,14 +355,20 @@ export default function App() {
 
   const handleDropPdfFile = useCallback(
     async (file: File) => {
+      const isImage =
+        file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name);
+      if (isImage && !file.name.toLowerCase().endsWith('.pdf')) {
+        await handleOpenImageForEditing(file);
+        return;
+      }
       if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-        showToast('Please select a .pdf file.');
+        showToast('Please select a PDF or Image (JPG/PNG/WebP) file.');
         return;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await loadNewPdfBytes(bytes, file.name);
+      await loadNewPdfBytes(bytes, file.name, { sourceMode: 'pdf' });
     },
-    [loadNewPdfBytes, showToast]
+    [handleOpenImageForEditing, loadNewPdfBytes, showToast]
   );
 
   const handleDropImageFiles = useCallback((files: File[]) => {
@@ -352,6 +415,7 @@ export default function App() {
         return existing.id;
       }
 
+      const sa = line.styleAnalysis;
       const newEdit: DocumentEdit = {
         id: makeId('rep'),
         kind: 'replace-text',
@@ -367,15 +431,27 @@ export default function App() {
         },
         pdfX: line.pdfX,
         baselineY: line.baselineY,
-        fontFamily: line.fontMatch.family,
-        bold: line.fontMatch.bold,
-        italic: line.fontMatch.italic,
+        fontFamily: sa?.standardFallback ?? line.fontMatch.family,
+        visualFontFamily: sa?.recommendedFont ?? line.fontMatch.family,
+        fontWeight: sa?.fontWeight ?? (line.fontMatch.bold ? 700 : 400),
+        bold: sa?.bold ?? line.fontMatch.bold,
+        italic: sa?.italic ?? line.fontMatch.italic,
         fontSizePt: line.fontSizePt,
-        colorHex: line.inkHex,
-        backgroundHex: line.bgHex,
+        colorHex: sa?.exactInkHex ?? line.inkHex,
+        exactDetectedInkHex: sa?.exactInkHex ?? line.inkHex,
+        backgroundHex: sa?.bgHex ?? line.bgHex,
+        bgTopHex: sa?.bgTopHex,
+        bgBottomHex: sa?.bgBottomHex,
+        bgPatchMode: sa?.bgPatchMode ?? 'solid',
+        inkOpacity: sa?.inkOpacity ?? 1,
+        naturalSoftnessPx: sa?.naturalSoftnessPx ?? 0,
+        grainAmount: sa?.grainAmount ?? 0,
         paddingPt: line.source === 'ocr' ? 1.5 : textDefaults.paddingPt,
         coverOriginal: true,
-        detectedFontLabel: `${line.source === 'ocr' ? 'OCR · ' : ''}${line.fontMatch.displayLabel} · ${line.fontSizePt}pt`
+        detectedFontLabel: sa
+          ? `Brain · ${sa.fontLabel} (${sa.confidencePct}%) · ${line.fontSizePt}pt`
+          : `${line.source === 'ocr' ? 'OCR · ' : ''}${line.fontMatch.displayLabel} · ${line.fontSizePt}pt`,
+        styleAnalysis: sa
       };
 
       commitSnapshot((prev) => ({
@@ -391,10 +467,11 @@ export default function App() {
   const handleDragEditRegion = useCallback(
     (payload: DragEditRegionPayload): string | null => {
       if (!activePageId) return null;
-      const fontFamily = textDefaults.fontFamily;
+      const sa = payload.styleAnalysis;
       const baselineY = Number((payload.patchRect.y + payload.fontSizePt * 0.22).toFixed(2));
+      const newEditId = makeId('rep');
       const newEdit: DocumentEdit = {
-        id: makeId('rep'),
+        id: newEditId,
         kind: 'replace-text',
         pagePlanId: activePageId,
         originalText: '',
@@ -402,25 +479,149 @@ export default function App() {
         patchRect: payload.patchRect,
         pdfX: payload.patchRect.x,
         baselineY,
-        fontFamily,
-        bold: payload.bold,
-        italic: false,
+        fontFamily: sa.standardFallback,
+        visualFontFamily: sa.recommendedFont,
+        fontWeight: sa.fontWeight,
+        bold: sa.bold,
+        italic: sa.italic,
         fontSizePt: payload.fontSizePt,
-        colorHex: payload.inkHex,
-        backgroundHex: payload.bgHex,
-        paddingPt: 1,
+        colorHex: sa.exactInkHex,
+        exactDetectedInkHex: sa.exactInkHex,
+        backgroundHex: sa.bgHex,
+        bgTopHex: sa.bgTopHex,
+        bgBottomHex: sa.bgBottomHex,
+        bgPatchMode: sa.bgPatchMode,
+        inkOpacity: sa.inkOpacity,
+        naturalSoftnessPx: sa.naturalSoftnessPx,
+        grainAmount: sa.grainAmount,
+        paddingPt: 1.5,
         coverOriginal: true,
-        detectedFontLabel: `Manual · ${formatFontDisplayLabel(fontFamily, payload.bold, false)} · ${payload.fontSizePt}pt`
+        detectedFontLabel: `Brain · ${sa.fontLabel} (${sa.confidencePct}%) · ${payload.fontSizePt}pt`,
+        styleAnalysis: sa
       };
 
       commitSnapshot((prev) => ({
         ...prev,
         edits: [...prev.edits, newEdit]
       }));
-      setSelectedEditId(newEdit.id);
-      return newEdit.id;
+      setSelectedEditId(newEditId);
+
+      // Run fast ~200ms cropped region OCR to auto-fill exact text without making user wait!
+      const canvas = activeCanvasRef.current.canvas;
+      const dpr = activeCanvasRef.current.dpr || 1;
+      if (canvas) {
+        setIsRegionInspecting(true);
+        void runFastRegionOcrAndInspect(canvas, payload.vpRect, dpr)
+          .then(({ text, styleAnalysis }) => {
+            setPresent((prev) => ({
+              ...prev,
+              edits: prev.edits.map((e) =>
+                e.id === newEditId && e.kind === 'replace-text'
+                  ? {
+                      ...e,
+                      originalText: text || e.originalText,
+                      text: e.text.trim() ? e.text : text,
+                      fontFamily: styleAnalysis.standardFallback,
+                      visualFontFamily: styleAnalysis.recommendedFont,
+                      fontWeight: styleAnalysis.fontWeight,
+                      bold: styleAnalysis.bold,
+                      italic: styleAnalysis.italic,
+                      colorHex: styleAnalysis.exactInkHex,
+                      exactDetectedInkHex: styleAnalysis.exactInkHex,
+                      backgroundHex: styleAnalysis.bgHex,
+                      bgTopHex: styleAnalysis.bgTopHex,
+                      bgBottomHex: styleAnalysis.bgBottomHex,
+                      bgPatchMode: styleAnalysis.bgPatchMode,
+                      inkOpacity: styleAnalysis.inkOpacity,
+                      naturalSoftnessPx: styleAnalysis.naturalSoftnessPx,
+                      grainAmount: styleAnalysis.grainAmount,
+                      detectedFontLabel: `Brain · ${styleAnalysis.fontLabel} (${styleAnalysis.confidencePct}%) · ${e.fontSizePt}pt`,
+                      styleAnalysis
+                    }
+                  : e
+              )
+            }));
+          })
+          .finally(() => setIsRegionInspecting(false));
+      }
+
+      return newEditId;
     },
-    [activePageId, textDefaults.fontFamily, commitSnapshot]
+    [activePageId, commitSnapshot]
+  );
+
+  const handleUploadCustomFont = useCallback(
+    async (file: File, targetEditId?: string) => {
+      try {
+        const fontName = await registerLocalCustomFont(file);
+        setCustomFonts(listUploadedCustomFonts());
+        if (targetEditId) {
+          handleUpdateEdit(
+            targetEditId,
+            (prev) =>
+              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                ? { ...prev, customFontName: fontName }
+                : prev,
+            true
+          );
+        }
+        showToast(`Loaded custom font "${fontName}" locally in browser`);
+      } catch (err) {
+        showToast(`Could not load font: ${err instanceof Error ? err.message : 'invalid font file'}`);
+      }
+    },
+    [handleUpdateEdit, showToast]
+  );
+
+  const handleReinspectEdit = useCallback(
+    async (editId: string) => {
+      const edit = present.edits.find((e) => e.id === editId);
+      const canvas = activeCanvasRef.current.canvas;
+      const dpr = activeCanvasRef.current.dpr || 1;
+      if (!edit || edit.kind !== 'replace-text' || !canvas) return;
+
+      const pageHeightPt = canvas.height / Math.max(1, dpr) / Math.max(0.1, zoom);
+      const vpRect = pdfRectToViewportRect(edit.patchRect, pageHeightPt, zoom);
+      setIsRegionInspecting(true);
+      try {
+        const { text, styleAnalysis } = await runFastRegionOcrAndInspect(canvas, vpRect, dpr);
+        handleUpdateEdit(
+          editId,
+          (prev) =>
+            prev.kind === 'replace-text'
+              ? {
+                  ...prev,
+                  originalText: text || prev.originalText,
+                  text: prev.text.trim() ? prev.text : text,
+                  fontFamily: styleAnalysis.standardFallback,
+                  visualFontFamily: styleAnalysis.recommendedFont,
+                  customFontName: undefined,
+                  fontWeight: styleAnalysis.fontWeight,
+                  bold: styleAnalysis.bold,
+                  italic: styleAnalysis.italic,
+                  colorHex: styleAnalysis.exactInkHex,
+                  exactDetectedInkHex: styleAnalysis.exactInkHex,
+                  backgroundHex: styleAnalysis.bgHex,
+                  bgTopHex: styleAnalysis.bgTopHex,
+                  bgBottomHex: styleAnalysis.bgBottomHex,
+                  bgPatchMode: styleAnalysis.bgPatchMode,
+                  inkOpacity: styleAnalysis.inkOpacity,
+                  naturalSoftnessPx: styleAnalysis.naturalSoftnessPx,
+                  grainAmount: styleAnalysis.grainAmount,
+                  detectedFontLabel: `Brain · ${styleAnalysis.fontLabel} (${styleAnalysis.confidencePct}%) · ${prev.fontSizePt}pt`,
+                  styleAnalysis
+                }
+              : prev,
+          true
+        );
+        showToast(
+          `Inspected: ${styleAnalysis.fontLabel} (${styleAnalysis.confidencePct}%) · Ink ${styleAnalysis.exactInkHex}`
+        );
+      } finally {
+        setIsRegionInspecting(false);
+      }
+    },
+    [present.edits, zoom, handleUpdateEdit, showToast]
   );
 
   const handleNativeLinesChange = useCallback((pageId: string, count: number) => {
@@ -958,13 +1159,14 @@ export default function App() {
             planItem.rotationDelta,
             settings
           );
-        }
+        },
+        renderStyledTextPatchPng
       });
       const copyBuffer = new Uint8Array(outputBytes.byteLength);
       copyBuffer.set(outputBytes);
       const blob = new Blob([copyBuffer.buffer], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
-      const baseName = (documentName || 'document.pdf').replace(/\.pdf$/i, '');
+      const baseName = (documentName || 'document').replace(/\.(pdf|png|jpe?g|webp|bmp)$/i, '');
       const a = document.createElement('a');
       a.href = url;
       a.download = `${baseName}-edited.pdf`;
@@ -979,6 +1181,43 @@ export default function App() {
       setIsExporting(false);
     }
   }, [sources, pdfProxies, pageEnhancements, present.pagePlan, present.edits, documentName, showToast]);
+
+  const handleDownloadImage = useCallback(
+    async (format: 'png' | 'jpeg') => {
+      const current = present.pagePlan.find((p) => p.id === activePageId) ?? present.pagePlan[0];
+      if (!current) return;
+      setIsExporting(true);
+      try {
+        const proxy = pdfProxies.get(current.sourceDocId) ?? null;
+        const pageEdits = present.edits.filter((e) => e.pagePlanId === current.id);
+        const bytes = await exportEditedPageAsImageBytes(proxy, current, pageEdits, {
+          format,
+          quality: 0.95,
+          enhanceSettings: pageEnhancements[current.id]
+        });
+        const copyBuffer = new Uint8Array(bytes.byteLength);
+        copyBuffer.set(bytes);
+        const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+        const ext = format === 'jpeg' ? 'jpg' : 'png';
+        const blob = new Blob([copyBuffer.buffer], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const baseName = (documentName || 'image').replace(/\.(pdf|png|jpe?g|webp|bmp)$/i, '');
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${baseName}-edited.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`Downloaded HD "${baseName}-edited.${ext}" — 0 bytes uploaded`);
+      } catch (err) {
+        showToast(`Image export failed: ${err instanceof Error ? err.message : 'unexpected error'}`);
+      } finally {
+        setIsExporting(false);
+      }
+    },
+    [present.pagePlan, present.edits, activePageId, pdfProxies, pageEnhancements, documentName, showToast]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -1133,6 +1372,7 @@ export default function App() {
       <Toolbar
         hasDocument={hasDocument}
         documentName={documentName}
+        documentSourceMode={documentSourceMode}
         tool={tool}
         onToolChange={setTool}
         canUndo={past.length > 0}
@@ -1142,6 +1382,7 @@ export default function App() {
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenPdfClick={() => openFileInputRef.current?.click()}
+        onOpenImageDirectClick={() => directImageInputRef.current?.click()}
         onOpenCleanPdf={() => setCleanPdfOpen(true)}
         onOpenInvoiceStudio={() => setInvoiceOpen(true)}
         onOpenImageToPdf={() => setImageToPdfOpen(true)}
@@ -1165,6 +1406,7 @@ export default function App() {
         isPageEnhanced={isEnhancementActive(activePageEnhance)}
         onToggleQuickEnhance={handleToggleQuickEnhance}
         onDownloadPdf={handleDownloadPdf}
+        onDownloadImage={handleDownloadImage}
         isExporting={isExporting}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -1194,6 +1436,7 @@ export default function App() {
           activePage={activePage}
           activePageNumber={activePageIndex + 1}
           totalPages={present.pagePlan.length}
+          documentSourceMode={documentSourceMode}
           pdfProxy={activeProxy}
           zoom={zoom}
           tool={tool}
@@ -1216,11 +1459,13 @@ export default function App() {
           onCanvasAddText={handleCanvasAddText}
           onCanvasAddWhiteout={handleCanvasAddWhiteout}
           onOpenPdfClick={() => openFileInputRef.current?.click()}
+          onOpenImageDirectClick={() => directImageInputRef.current?.click()}
           onOpenCleanPdf={() => setCleanPdfOpen(true)}
           onOpenInvoiceStudio={() => setInvoiceOpen(true)}
           onOpenImageToPdf={() => setImageToPdfOpen(true)}
           onOpenSample={handleOpenSample}
           onDropPdfFile={handleDropPdfFile}
+          onDropDirectImageFile={handleOpenImageForEditing}
           onDropImageFiles={handleDropImageFiles}
           onEditStamp={(id) => {
             setEditingStampId(id);
@@ -1243,6 +1488,8 @@ export default function App() {
           isOcrRunning={ocrState.running}
           ocrStatus={ocrState.status}
           ocrProgress={ocrState.progress}
+          customFonts={customFonts}
+          isRegionInspecting={isRegionInspecting}
           onSelectEdit={setSelectedEditId}
           onUpdateEdit={(id, updater) => handleUpdateEdit(id, updater, true)}
           onDeleteEdit={handleDeleteEdit}
@@ -1262,6 +1509,8 @@ export default function App() {
           onUpdatePageEnhance={handleUpdatePageEnhance}
           onApplyEnhanceToAllPages={handleApplyEnhanceToAllPages}
           onRunOcr={() => void handleRunOcrForPage(activePage)}
+          onReinspectEdit={(id) => void handleReinspectEdit(id)}
+          onUploadCustomFont={(file, editId) => void handleUploadCustomFont(file, editId)}
           onApplyPluginDefaults={handleApplyPluginDefaults}
           onTriggerPresetAction={handleTriggerPresetAction}
         />
@@ -1320,12 +1569,24 @@ export default function App() {
       <input
         ref={openFileInputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/bmp,.png,.jpg,.jpeg,.webp,.bmp"
         style={{ display: 'none' }}
         onChange={async (e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
           if (file) await handleDropPdfFile(file);
+        }}
+      />
+
+      <input
+        ref={directImageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/bmp,.png,.jpg,.jpeg,.webp,.bmp"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) await handleOpenImageForEditing(file);
         }}
       />
 

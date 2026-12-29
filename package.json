@@ -1,9 +1,9 @@
 {
   "name": "localpdf",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": false,
   "type": "module",
-  "description": "All-in-one 100% browser-local PDF & Invoice Studio: edit native or scanned PDFs (local WASM OCR + HD print enhancer), create clean custom-sized PDFs, generate GST/VAT invoices & quotations, convert images to PDF, add editable stamps & signatures, and merge pages — zero uploads, zero paywalls.",
+  "description": "All-in-one 100% browser-local Image Text Editor, Visual Font & Color Brain, PDF Editor, Local WASM OCR & Invoice Studio: edit text directly on JPG/PNG images or PDFs with matched old/vintage/modern fonts and exact colors, HD-enhance graphics, generate GST/VAT invoices & clean PDFs — zero uploads, zero paywalls.",
   "license": "MIT",
   "author": "xity4uu-a11y",
   "repository": {

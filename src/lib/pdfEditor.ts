@@ -7,11 +7,14 @@ import {
 } from 'pdf-lib';
 import { isEnhancementActive } from './documentEnhancer';
 import { getStandardFontKey, hexToRgb01 } from './fontMatcher';
+import { isExtendedFontOrStyledPatch } from './fontStyleBrain';
 import type {
+  AddTextEdit,
   DocumentEdit,
   PageEnhanceSettings,
   PagePlanItem,
   PdfRect,
+  ReplaceTextEdit,
   SourceDocument,
   StandardFontFamily,
   StandardFontKey,
@@ -24,6 +27,15 @@ export interface PdfExportOptions {
     planItem: PagePlanItem,
     settings: PageEnhanceSettings
   ) => Promise<{ pngBytes: Uint8Array; widthPt: number; heightPt: number } | null>;
+  renderStyledTextPatchPng?: (
+    edit: ReplaceTextEdit | AddTextEdit
+  ) => Promise<{
+    pngBytes: Uint8Array;
+    pdfX: number;
+    pdfY: number;
+    pdfWidth: number;
+    pdfHeight: number;
+  } | null>;
 }
 
 const STANDARD_FONT_ENUM_MAP: Record<StandardFontKey, StandardFonts> = {
@@ -369,6 +381,31 @@ export async function applyEditsAndExport(
 
     for (const edit of pageEdits) {
       if (edit.kind === 'replace-text') {
+        if (
+          exportOptions?.renderStyledTextPatchPng &&
+          isExtendedFontOrStyledPatch({
+            visualFontFamily: edit.visualFontFamily,
+            customFontName: edit.customFontName,
+            bgPatchMode: edit.bgPatchMode,
+            naturalSoftnessPx: edit.naturalSoftnessPx,
+            grainAmount: edit.grainAmount,
+            inkOpacity: edit.inkOpacity,
+            fontWeight: edit.fontWeight
+          })
+        ) {
+          const patchPng = await exportOptions.renderStyledTextPatchPng(edit);
+          if (patchPng) {
+            const embedded = await outDoc.embedPng(patchPng.pngBytes);
+            page.drawImage(embedded, {
+              x: patchPng.pdfX,
+              y: patchPng.pdfY,
+              width: patchPng.pdfWidth,
+              height: patchPng.pdfHeight
+            });
+            continue;
+          }
+        }
+
         if (edit.coverOriginal) {
           const patch = computeReplacePatchRect(edit);
 
@@ -408,6 +445,28 @@ export async function applyEditsAndExport(
           });
         }
       } else if (edit.kind === 'add-text') {
+        if (
+          exportOptions?.renderStyledTextPatchPng &&
+          isExtendedFontOrStyledPatch({
+            visualFontFamily: edit.visualFontFamily,
+            customFontName: edit.customFontName,
+            naturalSoftnessPx: edit.naturalSoftnessPx,
+            fontWeight: edit.fontWeight
+          })
+        ) {
+          const patchPng = await exportOptions.renderStyledTextPatchPng(edit);
+          if (patchPng) {
+            const embedded = await outDoc.embedPng(patchPng.pngBytes);
+            page.drawImage(embedded, {
+              x: patchPng.pdfX,
+              y: patchPng.pdfY,
+              width: patchPng.pdfWidth,
+              height: patchPng.pdfHeight
+            });
+            continue;
+          }
+        }
+
         const rawText = edit.uppercase ? edit.text.toUpperCase() : edit.text;
         const safeText = sanitizeForWinAnsi(rawText);
         if (safeText.length === 0) continue;

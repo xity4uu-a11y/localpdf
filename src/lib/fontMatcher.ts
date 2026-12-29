@@ -323,26 +323,31 @@ export function estimateInkAndBackgroundFromPixels(
     return { inkHex: '#1c1c1e', bgHex: '#ffffff' };
   }
 
-  // Build 3D RGB histogram (bin width = 4) over interior + same-row horizontal flanks.
-  // Background occupies ~65-90% of a text box, while strokes occupy ~10-30%.
-  const BIN = 4;
-  const buckets = new Map<number, { count: number; sumR: number; sumG: number; sumB: number }>();
+  // Build 3D RGB histogram (bin width = 16) over interior + same-row horizontal flanks.
+  // A 16-level bucket groups noisy/grainy scanned paper or JPEG artifacts together
+  // while still cleanly separating white (#ffffff) from light zebra stripes (#e5e5e5).
+  const buckets = new Map<
+    number,
+    { count: number; flankHits: number; sumR: number; sumG: number; sumB: number }
+  >();
 
-  const addBgSample = (px: number, py: number, weight = 1) => {
+  const addBgSample = (px: number, py: number, weight = 1, isFlank = false) => {
     const idx = (py * bufferWidth + px) * 4;
     const r = data[idx];
     const g = data[idx + 1];
     const b = data[idx + 2];
-    const key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
     const entry = buckets.get(key);
     if (entry) {
       entry.count += weight;
+      if (isFlank) entry.flankHits += 1;
       entry.sumR += r * weight;
       entry.sumG += g * weight;
       entry.sumB += b * weight;
     } else {
       buckets.set(key, {
         count: weight,
+        flankHits: isFlank ? 1 : 0,
         sumR: r * weight,
         sumG: g * weight,
         sumB: b * weight
@@ -355,12 +360,13 @@ export function estimateInkAndBackgroundFromPixels(
 
   for (let y = iy0; y < iy1; y += bgStepY) {
     for (let x = ix0; x < ix1; x += bgStepX) {
-      addBgSample(x, y, 1);
+      addBgSample(x, y, 1, false);
     }
   }
 
   // Same-row horizontal flanks (strictly within the vertical center band of this row)
   const flank = Math.max(0, Math.round(horizontalFlankPx));
+  let totalFlankSamples = 0;
   if (flank > 0) {
     const midY0 = iy0 + Math.floor(ih * 0.2);
     const midY1 = Math.max(midY0 + 1, iy1 - Math.floor(ih * 0.2));
@@ -369,18 +375,31 @@ export function estimateInkAndBackgroundFromPixels(
 
     for (let y = midY0; y < midY1; y += 1) {
       for (let x = leftX0; x < ix0; x += 1) {
-        addBgSample(x, y, 2);
+        addBgSample(x, y, 4, true);
+        totalFlankSamples += 1;
       }
       for (let x = ix1; x < rightX1; x += 1) {
-        addBgSample(x, y, 2);
+        addBgSample(x, y, 4, true);
+        totalFlankSamples += 1;
       }
     }
   }
 
-  let winningBucket: { count: number; sumR: number; sumG: number; sumB: number } | null = null;
+  // Prefer buckets corroborated by the empty horizontal flanks (prevents dense bold
+  // ink from outvoting a multi-bin gradient or grainy paper background)
+  const requireFlankSupport = totalFlankSamples >= 8;
+  let winningBucket: { count: number; flankHits: number; sumR: number; sumG: number; sumB: number } | null = null;
   for (const entry of buckets.values()) {
+    if (requireFlankSupport && entry.flankHits === 0) continue;
     if (!winningBucket || entry.count > winningBucket.count) {
       winningBucket = entry;
+    }
+  }
+  if (!winningBucket) {
+    for (const entry of buckets.values()) {
+      if (!winningBucket || entry.count > winningBucket.count) {
+        winningBucket = entry;
+      }
     }
   }
 
@@ -392,7 +411,7 @@ export function estimateInkAndBackgroundFromPixels(
     const seedG = winningBucket.sumG / winningBucket.count;
     const seedB = winningBucket.sumB / winningBucket.count;
 
-    // Refine background using nearby bins within +/- BIN*2 to eliminate quantization bias
+    // Refine background using nearby bins within +/- 14 to eliminate quantization bias without bleeding into adjacent stripes
     let totalW = 0;
     let accR = 0;
     let accG = 0;
@@ -402,9 +421,9 @@ export function estimateInkAndBackgroundFromPixels(
       const eg = entry.sumG / entry.count;
       const eb = entry.sumB / entry.count;
       if (
-        Math.abs(er - seedR) <= BIN * 2 &&
-        Math.abs(eg - seedG) <= BIN * 2 &&
-        Math.abs(eb - seedB) <= BIN * 2
+        Math.abs(er - seedR) <= 14 &&
+        Math.abs(eg - seedG) <= 14 &&
+        Math.abs(eb - seedB) <= 14
       ) {
         totalW += entry.count;
         accR += entry.sumR;

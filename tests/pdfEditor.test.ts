@@ -34,6 +34,13 @@ import {
 } from '../src/lib/documentEnhancer';
 import { groupOcrWordsIntoPhrases } from '../src/lib/ocrEngine';
 import {
+  EXTENDED_FONT_CATALOG,
+  getResolvedCssFontStyle,
+  inspectTextStyleFromPixels,
+  isExtendedFontOrStyledPatch,
+  toStandardFontFallback
+} from '../src/lib/fontStyleBrain';
+import {
   buildPdfFromImages,
   computePageAndImagePlacement,
   type ImagePageInput
@@ -1140,5 +1147,168 @@ describe('invoicePdfBuilder — hardened GST/VAT math, rounding, multi-page vect
     const multiDoc = await PDFDocument.load(multiPageBytes, { updateMetadata: false });
     expect(multiDoc.getPageCount()).toBeGreaterThanOrEqual(2);
     expect(multiDoc.getPage(0).getSize().width).toBe(612);
+  });
+});
+
+describe('fontStyleBrain — visual old/new font, ink color, italic & paper blend analyzer', () => {
+  function makeCanvasBuf(w: number, h: number, bg: [number, number, number]): Uint8ClampedArray {
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i += 1) {
+      d[i * 4] = bg[0];
+      d[i * 4 + 1] = bg[1];
+      d[i * 4 + 2] = bg[2];
+      d[i * 4 + 3] = 255;
+    }
+    return d;
+  }
+
+  function fillBox(
+    d: Uint8ClampedArray,
+    w: number,
+    x0: number,
+    y0: number,
+    bw: number,
+    bh: number,
+    col: [number, number, number]
+  ) {
+    for (let y = y0; y < y0 + bh; y += 1) {
+      for (let x = x0; x < x0 + bw; x += 1) {
+        const idx = (y * w + x) * 4;
+        d[idx] = col[0];
+        d[idx + 1] = col[1];
+        d[idx + 2] = col[2];
+        d[idx + 3] = 255;
+      }
+    }
+  }
+
+  it('detects aged/vintage yellowish paper, flared old-style serif glyphs, and preserves exact sepia ink color', () => {
+    const w = 140;
+    const h = 44;
+    // Aged cream parchment paper (#ede2c8 = 237, 226, 200) with subtle warm paper grain
+    const buf = makeCanvasBuf(w, h, [237, 226, 200]);
+    for (let i = 0; i < w * h; i += 1) {
+      const jitter = ((i * 37) % 15) - 7;
+      buf[i * 4] = Math.min(255, Math.max(0, buf[i * 4] + jitter));
+      buf[i * 4 + 1] = Math.min(255, Math.max(0, buf[i * 4 + 1] + jitter));
+      buf[i * 4 + 2] = Math.min(255, Math.max(0, buf[i * 4 + 2] + jitter));
+    }
+
+    // Draw flared serif "I" / "H" stems with wide top & bottom serif brackets in faded sepia ink (#4a3b2c)
+    const sepia: [number, number, number] = [74, 59, 44];
+    for (let gx = 16; gx <= 112; gx += 18) {
+      fillBox(buf, w, gx, 10, 10, 3, sepia); // top serif bracket
+      fillBox(buf, w, gx + 4, 13, 2, 18, sepia); // thin vertical stem
+      fillBox(buf, w, gx, 31, 10, 3, sepia); // bottom serif foot
+    }
+
+    const analysis = inspectTextStyleFromPixels(buf, w, h, { x: 10, y: 8, width: 120, height: 28 }, {
+      textHint: 'Certificate of Heritage'
+    });
+
+    expect(analysis.isAgedPaper).toBe(true);
+    expect(analysis.era).toBe('vintage');
+    expect(['garamond', 'times', 'georgia', 'baskerville', 'typewriter']).toContain(analysis.recommendedFont);
+    expect(analysis.bgPatchMode).toBe('smart-blend');
+    // Exact sepia ink preserved (warm brown, NOT artificially crushed to #000000)
+    const r = parseInt(analysis.exactInkHex.slice(1, 3), 16);
+    const b = parseInt(analysis.exactInkHex.slice(5, 7), 16);
+    expect(r).toBeGreaterThan(b + 15);
+  });
+
+  it('detects clean modern sans-serif, colored brand ink, and vertical gradient backgrounds', () => {
+    const w = 120;
+    const h = 44;
+    const buf = new Uint8ClampedArray(w * h * 4);
+    // Smooth blue-tinted vertical gradient background (#dbeafe -> #eff6ff)
+    for (let y = 0; y < h; y += 1) {
+      const t = y / (h - 1);
+      const r = Math.round(210 + t * 35);
+      const g = Math.round(226 + t * 24);
+      const b = Math.round(252);
+      for (let x = 0; x < w; x += 1) {
+        const idx = (y * w + x) * 4;
+        buf[idx] = r;
+        buf[idx + 1] = g;
+        buf[idx + 2] = b;
+        buf[idx + 3] = 255;
+      }
+    }
+
+    // Draw clean uniform proportional sans-serif stems (varying glyph widths, zero serif flares) in deep crimson (#b91c1c)
+    const crimson: [number, number, number] = [185, 28, 28];
+    const glyphWidths = [3, 9, 6, 3, 8, 5];
+    let cursorX = 16;
+    for (const gw of glyphWidths) {
+      fillBox(buf, w, cursorX, 11, gw, 22, crimson);
+      cursorX += gw + 7;
+    }
+
+    const analysis = inspectTextStyleFromPixels(buf, w, h, { x: 10, y: 10, width: 100, height: 24 });
+    expect(analysis.bgPatchMode).toBe('gradient');
+    expect(analysis.isAgedPaper).toBe(false);
+    expect(analysis.exactInkHex).toBe('#b91c1c');
+    expect(['inter', 'helvetica', 'montserrat', 'oswald']).toContain(analysis.recommendedFont);
+  });
+
+  it('maps all 12 extended fonts cleanly to CSS stacks, standard PDF fallbacks, and styled patch detection', async () => {
+    expect(EXTENDED_FONT_CATALOG.length).toBe(12);
+    expect(toStandardFontFallback('garamond')).toBe('times');
+    expect(toStandardFontFallback('typewriter')).toBe('courier');
+    expect(toStandardFontFallback('inter')).toBe('helvetica');
+
+    const css = getResolvedCssFontStyle({
+      fontFamily: 'times',
+      visualFontFamily: 'garamond',
+      bold: true,
+      italic: true
+    });
+    expect(css.fontFamily).toContain('EB Garamond');
+    expect(css.fontWeight).toBe(700);
+    expect(css.fontStyle).toBe('italic');
+
+    expect(isExtendedFontOrStyledPatch({ visualFontFamily: 'garamond' })).toBe(true);
+    expect(isExtendedFontOrStyledPatch({ bgPatchMode: 'smart-blend' })).toBe(true);
+    expect(isExtendedFontOrStyledPatch({ visualFontFamily: 'helvetica', bgPatchMode: 'solid' })).toBe(false);
+
+    // Verify pdfEditor invokes renderStyledTextPatchPng callback cleanly for extended fonts
+    const sampleBytes = await createSamplePdf();
+    const pngBytes = createMinimalSampleLogoPng();
+    let patchCallbackCalled = false;
+    const out = await applyEditsAndExport(
+      [{ id: 's1', name: 'sample.pdf', bytes: sampleBytes, pageCount: 2 }],
+      [{ id: 'p1', sourceDocId: 's1', sourcePageIndex: 0, rotationDelta: 0 }],
+      [
+        {
+          id: 'rep-vintage',
+          kind: 'replace-text',
+          pagePlanId: 'p1',
+          originalText: 'Old Title',
+          text: 'New Antique Title',
+          patchRect: { x: 60, y: 680, width: 140, height: 18 },
+          pdfX: 60,
+          baselineY: 684,
+          fontFamily: 'times',
+          visualFontFamily: 'garamond',
+          bold: false,
+          italic: false,
+          fontSizePt: 15,
+          colorHex: '#4a3b2c',
+          backgroundHex: '#ede2c8',
+          bgPatchMode: 'smart-blend',
+          paddingPt: 2,
+          coverOriginal: true,
+          detectedFontLabel: 'Brain · EB Garamond (89%)'
+        }
+      ],
+      {
+        renderStyledTextPatchPng: async () => {
+          patchCallbackCalled = true;
+          return { pngBytes, pdfX: 58, pdfY: 678, pdfWidth: 144, pdfHeight: 22 };
+        }
+      }
+    );
+    expect(patchCallbackCalled).toBe(true);
+    expect(startsWithPdfHeader(out)).toBe(true);
   });
 });

@@ -1,5 +1,46 @@
 export type StandardFontFamily = 'helvetica' | 'times' | 'courier';
+export type ExtendedFontFamily =
+  | StandardFontFamily
+  | 'inter'
+  | 'montserrat'
+  | 'oswald'
+  | 'georgia'
+  | 'garamond'
+  | 'baskerville'
+  | 'playfair'
+  | 'typewriter'
+  | 'mono';
 export type TextAlign = 'left' | 'center' | 'right';
+export type DocumentSourceMode = 'pdf' | 'image';
+export type BackgroundPatchMode = 'solid' | 'gradient' | 'smart-blend';
+export type FontEraCategory = 'vintage' | 'classic' | 'modern';
+
+export interface StyleBrainAnalysis {
+  recommendedFont: ExtendedFontFamily;
+  standardFallback: StandardFontFamily;
+  fontLabel: string;
+  era: FontEraCategory;
+  confidencePct: number;
+  summary: string;
+  exactInkHex: string;
+  crispInkHex: string;
+  bgHex: string;
+  bgTopHex: string;
+  bgBottomHex: string;
+  bgPatchMode: BackgroundPatchMode;
+  bgVariance: number;
+  isAgedPaper: boolean;
+  bold: boolean;
+  fontWeight: number;
+  italic: boolean;
+  slantDeg: number;
+  inkOpacity: number;
+  naturalSoftnessPx: number;
+  grainAmount: number;
+  serifScore: number;
+  contrastScore: number;
+  monoScore: number;
+}
 
 export type StandardFontKey =
   | 'Helvetica'
@@ -91,6 +132,7 @@ export interface ExtractedTextLine {
   bgHex: string;
   source?: 'pdf' | 'ocr';
   confidence?: number;
+  styleAnalysis?: StyleBrainAnalysis;
 }
 
 export interface ReplaceTextEdit {
@@ -104,6 +146,9 @@ export interface ReplaceTextEdit {
   pdfX: number;
   baselineY: number;
   fontFamily: StandardFontFamily;
+  visualFontFamily?: ExtendedFontFamily;
+  customFontName?: string;
+  fontWeight?: number;
   bold: boolean;
   italic: boolean;
   underline?: boolean;
@@ -113,10 +158,18 @@ export interface ReplaceTextEdit {
   lineHeight?: number;
   fontSizePt: number;
   colorHex: string;
+  exactDetectedInkHex?: string;
   backgroundHex: string;
+  bgTopHex?: string;
+  bgBottomHex?: string;
+  bgPatchMode?: BackgroundPatchMode;
+  inkOpacity?: number;
+  naturalSoftnessPx?: number;
+  grainAmount?: number;
   paddingPt: number;
   coverOriginal: boolean;
   detectedFontLabel: string;
+  styleAnalysis?: StyleBrainAnalysis;
 }
 
 export interface AddTextEdit {
@@ -127,6 +180,9 @@ export interface AddTextEdit {
   pdfX: number;
   pdfY: number;
   fontFamily: StandardFontFamily;
+  visualFontFamily?: ExtendedFontFamily;
+  customFontName?: string;
+  fontWeight?: number;
   bold: boolean;
   italic: boolean;
   underline?: boolean;
@@ -138,6 +194,7 @@ export interface AddTextEdit {
   colorHex: string;
   backgroundHex?: string;
   opacity: number;
+  naturalSoftnessPx?: number;
 }
 
 export interface ImageOverlayEdit {

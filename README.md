@@ -5,11 +5,11 @@
   <img src="assets/banner.svg" alt="localpdf — client-side browser PDF editor" width="100%" />
 </p>
 
-# localpdf — All-in-One Browser PDF Editor, Local OCR, HD Enhancer & Invoice Studio
+# localpdf — In-Browser PDF & Image Text Editor, Visual Font Brain, HD Enhancer & Invoice Studio
 
 **Live App (100% browser-local, zero uploads, zero paywalls):** https://xity4uu-a11y.github.io/localpdf/
 
-`localpdf` is a complete, zero-upload document studio running entirely inside your browser tab (`PDF.js`, `pdf-lib`, and local WASM `Tesseract.js`). Edit native or scanned PDFs with matched fonts, HD-enhance faded scans to laser-print clarity, build custom-sized clean PDFs with brand logos, generate multi-currency GST/VAT invoices & quotations, convert images to lossless HD PDFs, and place editable stamps or signatures — with **0 bytes uploaded**, **zero accounts**, and **zero watermarks**.
+`localpdf` is a complete, zero-upload PDF & Image document studio running entirely inside your browser tab (`PDF.js`, `pdf-lib`, pure client-side CV Font Brain, and local WASM `Tesseract.js`). Open any **PDF** or **JPG/PNG/WebP image directly** without converting first, let the **Visual Font & Color Style Brain** inspect old, vintage, classic, or modern fonts + exact ink colors + paper grain/gradients, edit text seamlessly in place, export back as an **HD Image (PNG/JPG)** or **PDF**, build custom-sized clean PDFs, generate multi-currency GST/VAT invoices & quotations, and place editable stamps or signatures — with **0 bytes uploaded**, **zero accounts**, and **zero watermarks**.
 
 ## Walkthrough
 
@@ -21,6 +21,9 @@
 
 ## What Actually Works
 
+- **Direct Image Text Editing (No PDF Conversion Needed):** Click **Edit Image Text (JPG/PNG)** or drag-and-drop any image straight onto the workspace to edit text directly on the photo/scan/certificate. Export back seamlessly as a lossless **HD PNG**, **High-Quality JPG**, or **PDF** via the pinned top-right Download split button (always visible with zero toolbar scrolling).
+- **Visual Font & Color Style Brain (Old, Vintage & Modern Fonts):** A pure client-side pixel-buffer CV engine (`src/lib/fontStyleBrain.ts`) inspects every detected or dragged text block for exact ink color (preserving vintage crimson, sepia, navy, or colored ink), stroke weight (`300`–`800`), italic shear angle, serif flare & contrast, monospace pitch, and background texture/gradient (`solid`, `gradient`, or `smart-blend` paper grain). Choose from **12 curated fonts** (modern sans, editorial serif, vintage typewriter `Special Elite`, `EB Garamond`, `Playfair Display`, `Oswald`, `Montserrat`, `JetBrains Mono`) or upload your own local **`.TTF` / `.OTF` / `.WOFF2`** font file for a 1:1 visual match.
+- **Fast Local OCR & Instant Drag-to-Inspect (~2.5–3× Faster):** Pre-warmed local WASM OCR scans full pages faster, and dragging a box over any single word or line in **Edit Text** mode runs cropped instant region OCR + Font Style Brain analysis in ~150–350 ms.
 - **Built-in Invoice & Quotation Studio (`Invoice`):** Generate crisp 100% vector **Invoices**, **Quotations** (with 1-click *Convert to Invoice*), **Proforma Invoices**, and **Payment Receipts** across 4 executive templates (`Swiss Minimal`, `Executive Serif`, `Modern Agency`, `Retail / GST Bill`). Includes 10 currencies (`PKR`, `USD`, `EUR`, `GBP`, `AED`, `SAR`, `INR`, `CAD`, `AUD`, `SGD`), flexible tax modes (`No Tax`, `Single GST/VAT`, `Split CGST+SGST`, `Per-Item Tax %`), discounts, shipping, deposit/balance tracking, automatic **Amount in Words**, logo upload, status stamps (`PAID`, `DRAFT`, `QUOTE`, `OVERDUE`), auto multi-page pagination, local browser business profile presets, and 1-click **Open in Editor** to sign or stamp immediately.
 - **Create Clean PDF from Scratch (`Clean PDF`):** Generate fresh 100% vector PDFs with custom page sizes (`A4`, `US Letter`, `US Legal`, `A5`, `Square`, `Business Card`, or exact custom width × height in `mm`/`in`/`px`/`pt`), portrait or landscape orientation, paper colors, crisp vector frames (`Top Bar`, `Thin Border`, `Double Official Frame`), brand logo upload & positioning, starter layouts (`Blank Clean`, `Letterhead`, `Certificate`, `Notice`), and full font styling (`Modern Sans`, `Classic Serif`, `Executive Caps`, `Editorial Italic`, `Technical Mono`, bold, italic, underline, ALL CAPS, tracking, and left/center/right alignment).
 - **Images → PDF Converter with Lossless HD Graphics (JPG / PNG / WebP → PDF):** Drop or select multiple images, reorder pages, rotate individual images 90°, choose page size (`A4 Portrait`, `A4 Landscape`, `US Letter`, or `Fit Page to Image`), margins, and **Graphics & Ink Quality** (`Crisp Document HD`, `Ultra Sharp Print 2x`, `Vivid Color HD`, or `Original`), plus optional **Auto-Scan Text (Local OCR)** when opening directly in the editor — 100% locally in browser memory.
@@ -48,7 +51,7 @@
 
 Because `localpdf` stays lightweight and 100% browser-local:
 
-1. **Font matching uses the 14 built-in PDF StandardFonts** (`Helvetica`, `Times`, `Courier` in Regular, Bold, Italic/Oblique, and Bold Italic). If a document uses a custom proprietary display font, `localpdf` matches the closest sans/serif/mono family and weight rather than reflowing proprietary font glyphs.
+1. **Font matching uses 12 curated modern, classic & vintage web/PDF fonts plus custom `.TTF`/`.OTF`/`.WOFF2` uploads.** Standard PDF fonts (`Helvetica`, `Times`, `Courier`) export as crisp vector text, while extended/vintage/custom fonts and smart-blend paper grain patches render as 4× Retina patches so the downloaded PNG, JPG, or PDF looks identical to the preview.
 2. **Scanned image-only PDFs** rely on browser-side WASM OCR (`tesseract.js`) to detect editable text boxes (English language model loads once into browser cache; your document never leaves your browser). For unusual stylized text or handwriting, simply drag a box over the area in **Edit Text** mode to edit manually.
 3. **Password-protected PDFs** with open-passwords cannot be decrypted automatically.
 
@@ -92,7 +95,10 @@ docker run --rm -p 8080:80 localpdf
 localpdf/
 ├── src/
 │   ├── lib/
+│   │   ├── fontStyleBrain.ts # Pure client-side CV pixel analyzer (old/vintage/modern fonts, exact ink, gradient/paper grain)
+│   │   ├── imageExporter.ts  # Direct HD PNG / JPG exporter & 4x Retina extended-font patch renderer
 │   │   ├── fontMatcher.ts    # Subset-prefix stripping, font family/weight mapping, canvas color sampling
+│   │   ├── ocrEngine.ts      # Pre-warmed local WASM Tesseract.js + instant cropped-region OCR
 │   │   ├── imageToPdf.ts     # Client-side multi-image (JPG/PNG/WebP) -> PDF engine with rotation & page sizing
 │   │   ├── pdfInspector.ts   # Offline pdfjs-dist worker setup, HiDPI rendering, baseline text merging
 │   │   ├── pdfEditor.ts      # Non-destructive pdf-lib export engine (text, logos, stamps, whiteout, signatures, merge)

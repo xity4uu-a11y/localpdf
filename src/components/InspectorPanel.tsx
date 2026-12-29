@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   Bold,
+  Brain,
   Italic,
   Layers,
   PenTool,
@@ -18,11 +19,17 @@ import {
 } from 'lucide-react';
 import { FONT_STYLE_PRESETS, type FontStylePresetKey } from '../lib/cleanPdfBuilder';
 import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
+import {
+  EXTENDED_FONT_CATALOG,
+  toStandardFontFallback
+} from '../lib/fontStyleBrain';
 import { BUNDLED_PLUGINS } from '../lib/presets';
 import { STAMP_PRESETS } from './StampModal';
 import type {
+  BackgroundPatchMode,
   DocumentEdit,
   EnhancePreset,
+  ExtendedFontFamily,
   PageEnhanceSettings,
   PluginManifest,
   PluginPresetAction,
@@ -50,6 +57,8 @@ interface InspectorPanelProps {
   isOcrRunning: boolean;
   ocrStatus: string;
   ocrProgress: number;
+  customFonts: string[];
+  isRegionInspecting: boolean;
   onSelectEdit: (editId: string | null) => void;
   onUpdateEdit: (editId: string, updater: (edit: DocumentEdit) => DocumentEdit) => void;
   onDeleteEdit: (editId: string) => void;
@@ -60,6 +69,8 @@ interface InspectorPanelProps {
   onUpdatePageEnhance: (next: PageEnhanceSettings) => void;
   onApplyEnhanceToAllPages: () => void;
   onRunOcr: () => void;
+  onReinspectEdit: (editId: string) => void;
+  onUploadCustomFont: (file: File, targetEditId?: string) => void;
   onApplyPluginDefaults: (plugin: PluginManifest) => void;
   onTriggerPresetAction: (plugin: PluginManifest, action: PluginPresetAction) => void;
 }
@@ -111,6 +122,8 @@ export function InspectorPanel({
   isOcrRunning,
   ocrStatus,
   ocrProgress,
+  customFonts,
+  isRegionInspecting,
   onSelectEdit,
   onUpdateEdit,
   onDeleteEdit,
@@ -121,10 +134,13 @@ export function InspectorPanel({
   onUpdatePageEnhance,
   onApplyEnhanceToAllPages,
   onRunOcr,
+  onReinspectEdit,
+  onUploadCustomFont,
   onApplyPluginDefaults,
   onTriggerPresetAction
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<'inspector' | 'presets'>('inspector');
+  const fontUploadInputRef = useRef<HTMLInputElement | null>(null);
   const enhancedActive = isEnhancementActive(activePageEnhance);
 
   return (
@@ -190,9 +206,99 @@ export function InspectorPanel({
               {(selectedEdit.kind === 'replace-text' || selectedEdit.kind === 'add-text') && (
                 <>
                   {selectedEdit.kind === 'replace-text' && (
-                    <div className="detected-badge" title="Matched from PDF text descriptor">
-                      Detected: {selectedEdit.detectedFontLabel}
-                    </div>
+                    selectedEdit.styleAnalysis ? (
+                      <div className="brain-card">
+                        <div className="brain-card-head">
+                          <span className="brain-title">
+                            <Brain size={12} />
+                            <span>Font &amp; Style Brain</span>
+                          </span>
+                          <span className="brain-era-pill">
+                            {selectedEdit.styleAnalysis.era} · {selectedEdit.styleAnalysis.confidencePct}%
+                          </span>
+                        </div>
+                        <p className="brain-summary">{selectedEdit.styleAnalysis.summary}</p>
+                        <div className="brain-metrics">
+                          <span className="brain-metric-chip">
+                            <span
+                              className="brain-color-dot"
+                              style={{ background: selectedEdit.styleAnalysis.exactInkHex }}
+                            />
+                            Ink {selectedEdit.styleAnalysis.exactInkHex}
+                          </span>
+                          <span className="brain-metric-chip">
+                            <span
+                              className="brain-color-dot"
+                              style={{ background: selectedEdit.styleAnalysis.bgHex }}
+                            />
+                            BG {selectedEdit.styleAnalysis.bgPatchMode}
+                          </span>
+                          <span className="brain-metric-chip">
+                            W{selectedEdit.styleAnalysis.fontWeight}
+                            {selectedEdit.styleAnalysis.italic ? ' · Italic' : ''}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="mini-text-btn"
+                            disabled={isRegionInspecting}
+                            onClick={() => onReinspectEdit(selectedEdit.id)}
+                            title="Re-analyze original pixels & run instant region OCR"
+                          >
+                            <RefreshCw size={10} />
+                            <span>{isRegionInspecting ? 'Inspecting...' : 'Re-Inspect Region'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-text-btn"
+                            onClick={() => {
+                              const sa = selectedEdit.styleAnalysis;
+                              if (!sa) return;
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'replace-text'
+                                  ? {
+                                      ...prev,
+                                      visualFontFamily: sa.recommendedFont,
+                                      fontFamily: sa.standardFallback,
+                                      customFontName: undefined,
+                                      bold: sa.bold,
+                                      fontWeight: sa.fontWeight,
+                                      italic: sa.italic,
+                                      colorHex: sa.exactInkHex,
+                                      backgroundHex: sa.bgHex,
+                                      bgTopHex: sa.bgTopHex,
+                                      bgBottomHex: sa.bgBottomHex,
+                                      bgPatchMode: sa.bgPatchMode,
+                                      inkOpacity: sa.inkOpacity,
+                                      naturalSoftnessPx: sa.naturalSoftnessPx,
+                                      grainAmount: sa.grainAmount
+                                    }
+                                  : prev
+                              );
+                            }}
+                            title="Reset back to exact pixel-matched font, ink & vintage blend"
+                          >
+                            <span>Apply Exact Match</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <div className="detected-badge" title="Matched from document descriptor">
+                          Detected: {selectedEdit.detectedFontLabel}
+                        </div>
+                        <button
+                          type="button"
+                          className="mini-text-btn"
+                          disabled={isRegionInspecting}
+                          onClick={() => onReinspectEdit(selectedEdit.id)}
+                        >
+                          <Brain size={10} />
+                          <span>{isRegionInspecting ? '...' : 'Inspect'}</span>
+                        </button>
+                      </div>
+                    )
                   )}
 
                   <div className="field-group">
@@ -251,25 +357,95 @@ export function InspectorPanel({
                   </div>
 
                   <div className="field-group">
-                    <label className="field-label" htmlFor="inspector-font-family">
-                      Font Family
-                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <label className="field-label" htmlFor="inspector-font-family">
+                        Font Family (Old, Vintage &amp; Modern)
+                      </label>
+                      <button
+                        type="button"
+                        className="mini-text-btn"
+                        onClick={() => fontUploadInputRef.current?.click()}
+                        title="Upload any local .ttf, .otf, or .woff2 font file (0 bytes uploaded)"
+                      >
+                        <Upload size={10} />
+                        <span>.TTF/.OTF</span>
+                      </button>
+                    </div>
                     <select
                       id="inspector-font-family"
                       className="select"
-                      value={selectedEdit.fontFamily}
-                      onChange={(e) =>
+                      value={
+                        selectedEdit.customFontName
+                          ? `custom:${selectedEdit.customFontName}`
+                          : selectedEdit.visualFontFamily ?? selectedEdit.fontFamily
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.startsWith('custom:')) {
+                          const name = val.slice('custom:'.length);
+                          onUpdateEdit(selectedEdit.id, (prev) =>
+                            prev.kind === 'replace-text' || prev.kind === 'add-text'
+                              ? { ...prev, customFontName: name }
+                              : prev
+                          );
+                          return;
+                        }
+                        const ext = val as ExtendedFontFamily;
+                        const std = toStandardFontFallback(ext);
                         onUpdateEdit(selectedEdit.id, (prev) =>
                           prev.kind === 'replace-text' || prev.kind === 'add-text'
-                            ? { ...prev, fontFamily: e.target.value as StandardFontFamily }
+                            ? {
+                                ...prev,
+                                visualFontFamily: ext,
+                                fontFamily: std,
+                                customFontName: undefined
+                              }
                             : prev
-                        )
-                      }
+                        );
+                      }}
                     >
-                      <option value="helvetica">Helvetica (Sans-serif)</option>
-                      <option value="times">Times (Serif)</option>
-                      <option value="courier">Courier (Monospace)</option>
+                      {customFonts.length > 0 && (
+                        <optgroup label="Uploaded Custom Fonts">
+                          {customFonts.map((cf) => (
+                            <option key={cf} value={`custom:${cf}`}>
+                              {cf} (Custom)
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Classic & Old Serif">
+                        {EXTENDED_FONT_CATALOG.filter((f) => f.category === 'Classic & Old Serif').map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Modern Sans-Serif">
+                        {EXTENDED_FONT_CATALOG.filter((f) => f.category === 'Modern Sans').map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Vintage Typewriter & Mono">
+                        {EXTENDED_FONT_CATALOG.filter((f) => f.category === 'Vintage & Mono').map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </optgroup>
                     </select>
+                    <input
+                      ref={fontUploadInputRef}
+                      type="file"
+                      accept=".ttf,.otf,.woff,.woff2"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) onUploadCustomFont(file, selectedEdit.id);
+                      }}
+                    />
                   </div>
 
                   <div className="field-row">
@@ -439,24 +615,42 @@ export function InspectorPanel({
                   </div>
 
                   <div className="field-group">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                       <label className="field-label" htmlFor="inspector-ink-hex">
                         Ink Color
                       </label>
-                      <button
-                        type="button"
-                        className="mini-text-btn"
-                        onClick={() =>
-                          onUpdateEdit(selectedEdit.id, (prev) =>
-                            prev.kind === 'replace-text' || prev.kind === 'add-text'
-                              ? { ...prev, colorHex: '#000000' }
-                              : prev
-                          )
-                        }
-                        title="Snap to crisp jet-black print ink (#000000)"
-                      >
-                        Crisp Black
-                      </button>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {selectedEdit.kind === 'replace-text' && selectedEdit.exactDetectedInkHex && (
+                          <button
+                            type="button"
+                            className="mini-text-btn"
+                            onClick={() =>
+                              onUpdateEdit(selectedEdit.id, (prev) =>
+                                prev.kind === 'replace-text' && prev.exactDetectedInkHex
+                                  ? { ...prev, colorHex: prev.exactDetectedInkHex }
+                                  : prev
+                              )
+                            }
+                            title={`Restore exact sampled ink (${selectedEdit.exactDetectedInkHex})`}
+                          >
+                            Exact Ink
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="mini-text-btn"
+                          onClick={() =>
+                            onUpdateEdit(selectedEdit.id, (prev) =>
+                              prev.kind === 'replace-text' || prev.kind === 'add-text'
+                                ? { ...prev, colorHex: '#000000' }
+                                : prev
+                            )
+                          }
+                          title="Snap to crisp jet-black print ink (#000000)"
+                        >
+                          Crisp Black
+                        </button>
+                      </div>
                     </div>
                     <div className="color-input-row">
                       <input
@@ -524,46 +718,44 @@ export function InspectorPanel({
                       </label>
 
                       {selectedEdit.coverOriginal && (
-                        <div className="field-row">
-                          <div className="field-group">
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                              <span className="field-label">Cover Color</span>
-                              <button
-                                type="button"
-                                className="mini-btn"
-                                onClick={() =>
+                        <>
+                          <div className="field-row">
+                            <div className="field-group">
+                              <label className="field-label" htmlFor="inspector-bg-mode">
+                                Cover Blend
+                              </label>
+                              <select
+                                id="inspector-bg-mode"
+                                className="select"
+                                value={selectedEdit.bgPatchMode ?? 'solid'}
+                                onChange={(e) =>
                                   onUpdateEdit(selectedEdit.id, (prev) =>
                                     prev.kind === 'replace-text'
-                                      ? { ...prev, backgroundHex: '#ffffff' }
+                                      ? { ...prev, bgPatchMode: e.target.value as BackgroundPatchMode }
                                       : prev
                                   )
                                 }
-                                title="Set cover fill to pure white (#ffffff)"
                               >
-                                White
-                              </button>
+                                <option value="solid">Solid Fill</option>
+                                <option value="gradient">Auto Gradient</option>
+                                <option value="smart-blend">Smart Paper Blend</option>
+                              </select>
                             </div>
-                            <div className="color-input-row">
+                            <div className="field-group">
+                              <label className="field-label" htmlFor="inspector-softness">
+                                Vintage Softness
+                              </label>
                               <input
-                                type="color"
-                                className="color-swatch"
-                                value={selectedEdit.backgroundHex}
+                                id="inspector-softness"
+                                type="range"
+                                min={0}
+                                max={0.9}
+                                step={0.05}
+                                value={selectedEdit.naturalSoftnessPx ?? 0}
                                 onChange={(e) =>
                                   onUpdateEdit(selectedEdit.id, (prev) =>
                                     prev.kind === 'replace-text'
-                                      ? { ...prev, backgroundHex: e.target.value }
-                                      : prev
-                                  )
-                                }
-                              />
-                              <input
-                                className="input"
-                                style={{ fontFamily: 'var(--font-mono)' }}
-                                value={selectedEdit.backgroundHex}
-                                onChange={(e) =>
-                                  onUpdateEdit(selectedEdit.id, (prev) =>
-                                    prev.kind === 'replace-text'
-                                      ? { ...prev, backgroundHex: e.target.value }
+                                      ? { ...prev, naturalSoftnessPx: Number(e.target.value) }
                                       : prev
                                   )
                                 }
@@ -571,28 +763,76 @@ export function InspectorPanel({
                             </div>
                           </div>
 
-                          <div className="field-group">
-                            <label className="field-label" htmlFor="inspector-pad">
-                              Patch Pad (pt)
-                            </label>
-                            <input
-                              id="inspector-pad"
-                              type="number"
-                              className="input"
-                              min={0}
-                              max={12}
-                              step={0.5}
-                              value={selectedEdit.paddingPt}
-                              onChange={(e) =>
-                                onUpdateEdit(selectedEdit.id, (prev) =>
-                                  prev.kind === 'replace-text'
-                                    ? { ...prev, paddingPt: Math.max(0, Number(e.target.value) || 0) }
-                                    : prev
-                                )
-                              }
-                            />
+                          <div className="field-row">
+                            <div className="field-group">
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <span className="field-label">Cover Color</span>
+                                <button
+                                  type="button"
+                                  className="mini-btn"
+                                  onClick={() =>
+                                    onUpdateEdit(selectedEdit.id, (prev) =>
+                                      prev.kind === 'replace-text'
+                                        ? { ...prev, backgroundHex: '#ffffff', bgTopHex: '#ffffff', bgBottomHex: '#ffffff' }
+                                        : prev
+                                    )
+                                  }
+                                  title="Set cover fill to pure white (#ffffff)"
+                                >
+                                  White
+                                </button>
+                              </div>
+                              <div className="color-input-row">
+                                <input
+                                  type="color"
+                                  className="color-swatch"
+                                  value={selectedEdit.backgroundHex}
+                                  onChange={(e) =>
+                                    onUpdateEdit(selectedEdit.id, (prev) =>
+                                      prev.kind === 'replace-text'
+                                        ? { ...prev, backgroundHex: e.target.value }
+                                        : prev
+                                    )
+                                  }
+                                />
+                                <input
+                                  className="input"
+                                  style={{ fontFamily: 'var(--font-mono)' }}
+                                  value={selectedEdit.backgroundHex}
+                                  onChange={(e) =>
+                                    onUpdateEdit(selectedEdit.id, (prev) =>
+                                      prev.kind === 'replace-text'
+                                        ? { ...prev, backgroundHex: e.target.value }
+                                        : prev
+                                    )
+                                  }
+                                />
+                              </div>
+                            </div>
+
+                            <div className="field-group">
+                              <label className="field-label" htmlFor="inspector-pad">
+                                Patch Pad (pt)
+                              </label>
+                              <input
+                                id="inspector-pad"
+                                type="number"
+                                className="input"
+                                min={0}
+                                max={12}
+                                step={0.5}
+                                value={selectedEdit.paddingPt}
+                                onChange={(e) =>
+                                  onUpdateEdit(selectedEdit.id, (prev) =>
+                                    prev.kind === 'replace-text'
+                                      ? { ...prev, paddingPt: Math.max(0, Number(e.target.value) || 0) }
+                                      : prev
+                                  )
+                                }
+                              />
+                            </div>
                           </div>
-                        </div>
+                        </>
                       )}
                     </>
                   )}

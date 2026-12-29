@@ -1,12 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { FilePlus, FileText, FolderOpen, Images, Receipt, ScanText, Sparkles } from 'lucide-react';
+import { FileImage, FilePlus, FileText, FolderOpen, Images, Receipt, ScanText, Sparkles } from 'lucide-react';
 import { ENHANCE_PRESETS, isEnhancementActive } from '../lib/documentEnhancer';
-import {
-  enrichCrispInkHex,
-  estimateBoldFromPixels,
-  estimateInkAndBackgroundFromCanvas,
-  getCssFontStyle
-} from '../lib/fontMatcher';
+import { getCssFontStyle } from '../lib/fontMatcher';
+import { getResolvedCssFontStyle, inspectTextStyleFromCanvas } from '../lib/fontStyleBrain';
 import {
   computeReplacePatchRect,
   pdfRectToViewportRect,
@@ -21,26 +17,32 @@ import {
 } from '../lib/pdfInspector';
 import type {
   DocumentEdit,
+  DocumentSourceMode,
   ExtractedTextLine,
   FontAliasRule,
   PageEnhanceSettings,
   PagePlanItem,
   PdfRect,
-  ToolMode
+  StyleBrainAnalysis,
+  ToolMode,
+  ViewportRect
 } from '../lib/types';
 
 export interface DragEditRegionPayload {
   patchRect: PdfRect;
+  vpRect: ViewportRect;
   inkHex: string;
   bgHex: string;
   bold: boolean;
   fontSizePt: number;
+  styleAnalysis: StyleBrainAnalysis;
 }
 
 interface PdfWorkspaceProps {
   activePage: PagePlanItem | null;
   activePageNumber: number;
   totalPages: number;
+  documentSourceMode: DocumentSourceMode;
   pdfProxy?: LoadedPdfProxy;
   zoom: number;
   tool: ToolMode;
@@ -63,11 +65,13 @@ interface PdfWorkspaceProps {
   onCanvasAddText: (pdfX: number, pdfY: number) => void;
   onCanvasAddWhiteout: (pdfX: number, pdfY: number, pdfWidth: number, pdfHeight: number) => void;
   onOpenPdfClick: () => void;
+  onOpenImageDirectClick: () => void;
   onOpenCleanPdf: () => void;
   onOpenInvoiceStudio: () => void;
   onOpenImageToPdf: () => void;
   onOpenSample: () => void;
   onDropPdfFile: (file: File) => void;
+  onDropDirectImageFile: (file: File) => void;
   onDropImageFiles: (files: File[]) => void;
   onEditStamp: (editId: string) => void;
   onEditSignature: (editId: string) => void;
@@ -117,6 +121,7 @@ export function PdfWorkspace({
   activePage,
   activePageNumber,
   totalPages,
+  documentSourceMode,
   pdfProxy,
   zoom,
   tool,
@@ -139,11 +144,13 @@ export function PdfWorkspace({
   onCanvasAddText,
   onCanvasAddWhiteout,
   onOpenPdfClick,
+  onOpenImageDirectClick,
   onOpenCleanPdf,
   onOpenInvoiceStudio,
   onOpenImageToPdf,
   onOpenSample,
   onDropPdfFile,
+  onDropDirectImageFile,
   onDropImageFiles,
   onEditStamp,
   onEditSignature
@@ -151,6 +158,10 @@ export function PdfWorkspace({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const renderDprRef = useRef<number>(1);
+  const nativeLinesCbRef = useRef(onNativeLinesChange);
+  const canvasReadyCbRef = useRef(onCanvasReady);
+  nativeLinesCbRef.current = onNativeLinesChange;
+  canvasReadyCbRef.current = onCanvasReady;
 
   const [pageDims, setPageDims] = useState({
     pageWidthPt: 612,
@@ -163,7 +174,7 @@ export function PdfWorkspace({
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [editingInlineId, setEditingInlineId] = useState<string | null>(null);
 
-  // Render active PDF page and extract font-aware text lines
+  // Render active PDF/Image page and extract font-aware text lines (stable deps for 60fps speed)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!activePage || !canvas) {
@@ -185,7 +196,7 @@ export function PdfWorkspace({
           );
           if (!cancelled) {
             renderDprRef.current = res.dpr;
-            onCanvasReady(canvas, res.dpr);
+            canvasReadyCbRef.current(canvas, res.dpr);
             setPageDims({
               pageWidthPt: res.pageWidthPt,
               pageHeightPt: res.pageHeightPt,
@@ -193,7 +204,7 @@ export function PdfWorkspace({
               viewportHeightPx: res.viewportHeightPx
             });
             setExtractedLines([]);
-            onNativeLinesChange(activePage.id, 0);
+            nativeLinesCbRef.current(activePage.id, 0);
           }
           return;
         }
@@ -211,7 +222,7 @@ export function PdfWorkspace({
         if (cancelled) return;
 
         renderDprRef.current = res.dpr;
-        onCanvasReady(canvas, res.dpr);
+        canvasReadyCbRef.current(canvas, res.dpr);
 
         setPageDims({
           pageWidthPt: res.pageWidthPt,
@@ -235,7 +246,7 @@ export function PdfWorkspace({
 
         if (!cancelled) {
           setExtractedLines(lines);
-          onNativeLinesChange(activePage.id, lines.length);
+          nativeLinesCbRef.current(activePage.id, lines.length);
         }
       } catch {
         // Ignore cancelled renders during rapid zoom/page switching
@@ -246,7 +257,7 @@ export function PdfWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activePage, pdfProxy, zoom, fontAliases, enhanceSettings, onNativeLinesChange, onCanvasReady]);
+  }, [activePage, pdfProxy, zoom, fontAliases, enhanceSettings]);
 
   // Global pointer listeners for moving, resizing, and drawing whiteout boxes
   useEffect(() => {
@@ -382,24 +393,8 @@ export function PdfWorkspace({
           const canvas = canvasRef.current;
           const ctx = canvas ? canvas.getContext('2d', { willReadFrequently: true }) : null;
           const dpr = renderDprRef.current || 1;
-          const sampled = estimateInkAndBackgroundFromCanvas(ctx, { x, y, width: w, height: h }, dpr);
-          const crispInk = enrichCrispInkHex(sampled.inkHex, sampled.bgHex);
-
-          let bold = false;
-          if (ctx && canvas) {
-            try {
-              const px0 = Math.max(0, Math.floor(x * dpr));
-              const py0 = Math.max(0, Math.floor(y * dpr));
-              const pw = Math.max(2, Math.min(canvas.width - px0, Math.ceil(w * dpr)));
-              const ph = Math.max(2, Math.min(canvas.height - py0, Math.ceil(h * dpr)));
-              const imgData = ctx.getImageData(px0, py0, pw, ph);
-              bold = estimateBoldFromPixels(imgData.data, pw, ph, { x: 0, y: 0, width: pw, height: ph }, sampled.bgHex);
-            } catch {
-              bold = false;
-            }
-          }
-
-          const fontSizePt = Number(Math.max(6, Math.min(72, pdfRect.height * 0.8)).toFixed(1));
+          const styleAnalysis = inspectTextStyleFromCanvas(ctx, { x, y, width: w, height: h }, dpr);
+          const fontSizePt = Number(Math.max(6, Math.min(72, pdfRect.height * 0.82)).toFixed(1));
           const createdId = onDragEditRegion({
             patchRect: {
               x: Number(pdfRect.x.toFixed(2)),
@@ -407,10 +402,12 @@ export function PdfWorkspace({
               width: Number(pdfRect.width.toFixed(2)),
               height: Number(pdfRect.height.toFixed(2))
             },
-            inkHex: crispInk,
-            bgHex: sampled.bgHex,
-            bold,
-            fontSizePt
+            vpRect: { x, y, width: w, height: h },
+            inkHex: styleAnalysis.exactInkHex,
+            bgHex: styleAnalysis.bgHex,
+            bold: styleAnalysis.bold,
+            fontSizePt,
+            styleAnalysis
           });
           if (createdId) {
             setEditingInlineId(createdId);
@@ -446,7 +443,11 @@ export function PdfWorkspace({
           const imageFiles = dropped.filter(
             (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)
           );
-          if (imageFiles.length > 0 && !dropped[0].name.toLowerCase().endsWith('.pdf')) {
+          if (imageFiles.length === 1 && !dropped[0].name.toLowerCase().endsWith('.pdf')) {
+            onDropDirectImageFile(imageFiles[0]);
+            return;
+          }
+          if (imageFiles.length > 1 && !dropped[0].name.toLowerCase().endsWith('.pdf')) {
             onDropImageFiles(imageFiles);
             return;
           }
@@ -458,13 +459,17 @@ export function PdfWorkspace({
             <div className="dropzone-icon" aria-hidden="true">
               <FileText size={22} />
             </div>
-            <h1 className="dropzone-title">Edit PDFs, Build Invoices &amp; Create Clean Documents Locally</h1>
+            <h1 className="dropzone-title">Edit Images &amp; PDFs Locally — Matched Fonts, Exact Colors</h1>
             <p className="dropzone-subtitle">
-              Edit native or scanned PDFs (Local OCR + HD Print Enhance), generate GST/VAT invoices
-              &amp; quotations, build custom-sized clean PDFs with logos, convert images to PDF, and
-              sign or stamp — 100% browser-local with zero uploads.
+              Drop any <strong>JPG / PNG image</strong> directly to inspect its exact old or modern
+              font, ink color, and background texture and edit text in place — or open PDFs, build
+              GST/VAT invoices, create custom Clean PDFs, and export with zero uploads.
             </p>
             <div className="dropzone-actions">
+              <button type="button" className="btn btn-primary" onClick={onOpenImageDirectClick}>
+                <FileImage size={14} />
+                <span>Edit Image Text (JPG/PNG)</span>
+              </button>
               <button type="button" className="btn btn-primary" onClick={onOpenPdfClick}>
                 <FolderOpen size={14} />
                 <span>Choose PDF File</span>
@@ -475,7 +480,7 @@ export function PdfWorkspace({
               </button>
               <button type="button" className="btn" onClick={onOpenCleanPdf}>
                 <FilePlus size={14} />
-                <span>Create Clean PDF</span>
+                <span>Clean PDF</span>
               </button>
               <button type="button" className="btn" onClick={onOpenImageToPdf}>
                 <Images size={14} />
@@ -486,7 +491,7 @@ export function PdfWorkspace({
               </button>
             </div>
             <p className="dropzone-footnote">
-              100% client-side · PDF.js + pdf-lib · 0 bytes uploaded
+              100% client-side · Visual Font &amp; Color Brain + Fast Local OCR · 0 bytes uploaded
             </p>
           </div>
         </div>
@@ -721,11 +726,27 @@ export function PdfWorkspace({
                   pageDims.pageHeightPt,
                   zoom
                 );
-                const cssFont = getCssFontStyle(edit.fontFamily, edit.bold, edit.italic);
+                const cssFont = getResolvedCssFontStyle({
+                  fontFamily: edit.fontFamily,
+                  visualFontFamily: edit.visualFontFamily,
+                  customFontName: edit.customFontName,
+                  bold: edit.bold,
+                  italic: edit.italic,
+                  fontWeight: edit.fontWeight
+                });
                 const isInline = editingInlineId === edit.id;
                 const textTopOffset =
                   (pageDims.pageHeightPt - edit.baselineY - edit.fontSizePt * 0.88) * zoom -
                   vpPatch.y;
+                const patchBg = !edit.coverOriginal
+                  ? 'transparent'
+                  : edit.bgPatchMode === 'gradient' || edit.bgPatchMode === 'smart-blend'
+                    ? `linear-gradient(180deg, ${edit.bgTopHex || edit.backgroundHex} 0%, ${edit.backgroundHex} 50%, ${edit.bgBottomHex || edit.backgroundHex} 100%)`
+                    : edit.backgroundHex;
+                const textSoftFilter =
+                  (edit.naturalSoftnessPx ?? 0) > 0.05
+                    ? `blur(${((edit.naturalSoftnessPx ?? 0) * Math.min(1.5, zoom)).toFixed(2)}px)`
+                    : undefined;
 
                 return (
                   <div
@@ -736,7 +757,7 @@ export function PdfWorkspace({
                       top: vpPatch.y,
                       minWidth: vpPatch.width,
                       minHeight: vpPatch.height,
-                      background: edit.coverOriginal ? edit.backgroundHex : 'transparent'
+                      background: patchBg
                     }}
                     onPointerDown={(e) => startMove(e, edit)}
                     onDoubleClick={(e) => {
@@ -767,7 +788,8 @@ export function PdfWorkspace({
                           letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
                           lineHeight: edit.lineHeight ?? 1.22,
                           fontSize: edit.fontSizePt * zoom,
-                          color: edit.colorHex
+                          color: edit.colorHex,
+                          opacity: edit.inkOpacity ?? 1
                         }}
                         onChange={(e) =>
                           onUpdateEdit(edit.id, (prev) =>
@@ -794,6 +816,8 @@ export function PdfWorkspace({
                           letterSpacing: edit.letterSpacingPt ? edit.letterSpacingPt * zoom : undefined,
                           fontSize: edit.fontSizePt * zoom,
                           color: edit.colorHex,
+                          opacity: edit.inkOpacity ?? 1,
+                          filter: textSoftFilter,
                           lineHeight: edit.lineHeight ?? 1.22,
                           whiteSpace: 'pre'
                         }}
@@ -806,7 +830,14 @@ export function PdfWorkspace({
               }
 
               if (edit.kind === 'add-text') {
-                const cssFont = getCssFontStyle(edit.fontFamily, edit.bold, edit.italic);
+                const cssFont = getResolvedCssFontStyle({
+                  fontFamily: edit.fontFamily,
+                  visualFontFamily: edit.visualFontFamily,
+                  customFontName: edit.customFontName,
+                  bold: edit.bold,
+                  italic: edit.italic,
+                  fontWeight: edit.fontWeight
+                });
                 const vpX = edit.pdfX * zoom;
                 const vpY = (pageDims.pageHeightPt - edit.pdfY - edit.fontSizePt * 0.9) * zoom;
                 const isInline = editingInlineId === edit.id;
@@ -1207,16 +1238,17 @@ export function PdfWorkspace({
 
       <footer className="workspace-statusbar">
         <span>
-          Page {activePageNumber} of {totalPages} · {activeLines.length} editable text block
+          {documentSourceMode === 'image' ? 'Direct Image Mode' : `Page ${activePageNumber} of ${totalPages}`} ·{' '}
+          {activeLines.length} editable text block
           {activeLines.length === 1 ? '' : 's'}
-          {activeLinesSource === 'ocr' ? ' (Local OCR)' : ' detected'}
+          {activeLinesSource === 'ocr' ? ' (Font Brain + Local OCR)' : ' detected'}
           {enhancedActive && enhanceSettings
             ? ` · HD: ${ENHANCE_PRESETS[enhanceSettings.preset].shortLabel}`
             : ''}
         </span>
         <span className="statusbar-mono">
-          {Math.round(pageDims.pageWidthPt)} x {Math.round(pageDims.pageHeightPt)} pt · Click or drag
-          text to edit · Double-click stamps/signatures
+          {Math.round(pageDims.pageWidthPt)} x {Math.round(pageDims.pageHeightPt)} pt · Drag any
+          text to instant-inspect font &amp; color
         </span>
       </footer>
     </main>
